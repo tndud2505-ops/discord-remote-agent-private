@@ -155,21 +155,11 @@ Before the first real run, make sure you have done all of these:
 
 The full illustrated walkthrough is in [SETUP.md](SETUP.md).
 
-## Visual Setup
+## Panel Preview
 
-Discord OAuth scopes and bot permissions:
+A quick look at the Discord control panel and session flow:
 
-<p align="center">
-  <img src="docs/discord-scopes.png" alt="Discord OAuth scopes" width="420">
-</p>
-
-<p align="center">
-  <img src="docs/discord-bot-permissions.png" alt="Discord bot permissions" width="420">
-</p>
-
-How to copy the required Discord IDs:
-
-For the full step-by-step setup with explanations, see [SETUP.md](SETUP.md).
+For setup screenshots and the full step-by-step install guide, see [SETUP.md](SETUP.md).
 
 ## Commands
 
