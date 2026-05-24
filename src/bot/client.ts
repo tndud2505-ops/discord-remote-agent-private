@@ -1,5 +1,6 @@
 import {
   Client,
+  Events,
   GatewayIntentBits,
   REST,
   Routes,
@@ -16,17 +17,27 @@ import * as registerCmd from "./commands/register.js";
 import * as unregisterCmd from "./commands/unregister.js";
 import * as statusCmd from "./commands/status.js";
 import * as stopCmd from "./commands/stop.js";
-import * as autoApproveCmd from "./commands/auto-approve.js";
-import * as sessionsCmd from "./commands/sessions.js";
-import * as clearSessionsCmd from "./commands/clear-sessions.js";
-import * as lastCmd from "./commands/last.js";
-import * as queueCmd from "./commands/queue.js";
-import * as usageCmd from "./commands/usage.js";
+import * as helpCmd from "./commands/help.js";
+import * as agentCmd from "./commands/agent.js";
+import * as purgeCmd from "./commands/purge.js";
 
-const commands = [registerCmd, unregisterCmd, statusCmd, stopCmd, autoApproveCmd, sessionsCmd, clearSessionsCmd, lastCmd, queueCmd, usageCmd];
+const commands = [
+  registerCmd,
+  unregisterCmd,
+  statusCmd,
+  stopCmd,
+  helpCmd,
+  agentCmd,
+  purgeCmd,
+];
+
+export const REGISTERED_COMMAND_NAMES = commands.map((cmd) => cmd.data.name);
 const commandMap = new Collection<
   string,
-  { execute: (interaction: ChatInputCommandInteraction) => Promise<void> }
+  {
+    execute: (interaction: ChatInputCommandInteraction) => Promise<void>;
+    deferReplyOptions?: { flags?: ["Ephemeral"] };
+  }
 >();
 
 for (const cmd of commands) {
@@ -44,19 +55,19 @@ export async function startBot(): Promise<Client> {
     ],
   });
 
-  client.on("ready", async () => {
+  client.on(Events.ClientReady, async () => {
     console.log(`Bot logged in as ${client.user?.tag}`);
     try {
       const rest = new REST({ version: "10" }).setToken(config.DISCORD_BOT_TOKEN);
       const commandData = commands.map((c) => c.data.toJSON());
-      await rest.put(
-        Routes.applicationGuildCommands(
-          (await rest.get(Routes.currentApplication()) as { id: string }).id,
-          config.DISCORD_GUILD_ID,
-        ),
-        { body: commandData },
-      );
-      console.log(`Registered ${commandData.length} slash commands`);
+      const app = await rest.get(Routes.currentApplication()) as { id: string };
+      for (const guildId of config.DISCORD_GUILD_IDS) {
+        await rest.put(
+          Routes.applicationGuildCommands(app.id, guildId),
+          { body: commandData },
+        );
+        console.log(`Registered ${commandData.length} slash commands for guild ${guildId}`);
+      }
     } catch (error) {
       console.error("Failed to register slash commands:", error);
     }
@@ -81,10 +92,9 @@ export async function startBot(): Promise<Client> {
           return;
         }
 
-        await interaction.deferReply();
-
         const command = commandMap.get(interaction.commandName);
         if (command) {
+          await interaction.deferReply(command.deferReplyOptions);
           await command.execute(interaction);
         }
       } else if (interaction.isButton()) {

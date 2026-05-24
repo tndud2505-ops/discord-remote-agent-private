@@ -80,7 +80,13 @@ export function resolveCodexCommand(): string {
   }
 
   const candidates = process.platform === "win32"
-    ? ["codex.cmd", "codex.exe", "codex"]
+    ? uniqueCandidates([
+        process.env.CODEX_BIN,
+        path.join(process.env.APPDATA ?? "", "npm", "codex.cmd"),
+        "codex.cmd",
+        "codex.exe",
+        "codex",
+      ])
     : unixCandidates();
 
   for (const candidate of candidates) {

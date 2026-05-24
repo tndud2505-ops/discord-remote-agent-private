@@ -7,10 +7,27 @@ import {
 import fs from "node:fs";
 import path from "node:path";
 import { registerProject, getProject } from "../../db/database.js";
+import { assessProjectRegistration } from "../../desktop/registry.js";
 import { validateProjectPath } from "../../security/guard.js";
 import { getConfig } from "../../utils/config.js";
-import { L } from "../../utils/i18n.js";
 import { listProjectAutocompleteChoices } from "./register-paths.js";
+
+function buildModeDecisionGuide(readinessLevel: "generic" | "guided" | "native-control-plane"): string {
+  const lines = [
+    "`Assigned mode` is the channel behavior. `Project readiness` only describes how much project-side structure already exists.",
+    "`Mode fit` says whether the current channel mode already matches the workspace signals or whether Discord should consider a specialized mode.",
+    "`Generic` = default and usable now with no custom integration.",
+    "`Guided` = still usable now; a README or clear run/test/build commands just reduce guesswork.",
+  ];
+
+  if (readinessLevel === "native-control-plane") {
+    lines.push("`Native control plane` = the folder already looks opinionated enough that `/agent set` may be worth using for that project-specific runtime.");
+  } else {
+    lines.push("`Native control plane` = only switch with `/agent set` when the project truly has its own runtime contract or control-plane workflow.");
+  }
+
+  return lines.join("\n");
+}
 
 export const data = new SlashCommandBuilder()
   .setName("register")
@@ -29,56 +46,123 @@ export async function execute(
 ): Promise<void> {
   const input = interaction.options.getString("path", true);
   const config = getConfig();
-  // If input is absolute path, use as-is; otherwise join with base dir
   const projectPath = path.isAbsolute(input)
     ? input
     : path.join(config.BASE_PROJECT_DIR, input);
   const channelId = interaction.channelId;
   const guildId = interaction.guildId!;
 
-  // Check if already registered
   const existing = getProject(channelId);
   if (existing) {
     await interaction.editReply({
-      content: L(`This channel is already registered to \`${existing.project_path}\`. Use \`/unregister\` first.`, `이 채널은 이미 \`${existing.project_path}\`에 등록되어 있습니다. 먼저 \`/unregister\`를 사용하세요.`),
+      content: `This channel is already registered to \`${existing.project_path}\`. Use \`/unregister\` first.`,
     });
     return;
   }
 
-  // Create directory if it doesn't exist (new project)
   if (!fs.existsSync(projectPath)) {
     const resolved = path.resolve(projectPath);
     const baseDir = path.resolve(config.BASE_PROJECT_DIR);
     if (!resolved.startsWith(baseDir + path.sep) && resolved !== baseDir) {
-      await interaction.editReply({ content: L(`Invalid path: Path must be within ${baseDir}`, `잘못된 경로: ${baseDir} 내에 있어야 합니다`) });
+      await interaction.editReply({ content: `Invalid path: Path must be within ${baseDir}` });
       return;
     }
     if (projectPath.includes("..")) {
-      await interaction.editReply({ content: L("Invalid path: Path must not contain '..'", "잘못된 경로: '..'을 포함할 수 없습니다") });
+      await interaction.editReply({ content: "Invalid path: Path must not contain '..'" });
       return;
     }
     fs.mkdirSync(projectPath, { recursive: true });
   }
 
-  // Validate path
   const error = validateProjectPath(projectPath);
   if (error) {
-    await interaction.editReply({ content: L(`Invalid path: ${error}`, `잘못된 경로: ${error}`) });
+    await interaction.editReply({ content: `Invalid path: ${error}` });
     return;
   }
 
   registerProject(channelId, projectPath, guildId);
+  const assessment = assessProjectRegistration({
+    channel_id: channelId,
+    guild_id: guildId,
+    project_path: projectPath,
+    auto_approve: 0,
+    created_at: new Date().toISOString(),
+    agent_type: null,
+    session_id: null,
+    status: "idle",
+    last_activity: null,
+  });
+
+  const fields = [
+    {
+      name: "Assigned mode",
+      value: assessment.selectedAgentType
+        ? `\`${assessment.selectedAgentType}\``
+        : "Generic. This channel can be used immediately without a specialized runtime.",
+      inline: false,
+    },
+    {
+      name: "Mode fit",
+      value: `${assessment.modeAlignment.title}\n${assessment.modeAlignment.summary}`,
+      inline: false,
+    },
+    {
+      name: "Project readiness",
+      value: `${assessment.readiness.title}\n${assessment.readiness.summary}`,
+      inline: false,
+    },
+    {
+      name: "Workspace signals",
+      value: assessment.readiness.signalsSummary,
+      inline: false,
+    },
+    {
+      name: "How to read this",
+      value: buildModeDecisionGuide(assessment.readiness.level),
+      inline: false,
+    },
+    {
+      name: "Next step",
+      value: [
+        assessment.nextAction,
+        assessment.recommendedAction?.discordCommand
+          ? `Discord fix command: \`${assessment.recommendedAction.discordCommand}\``
+          : "You can send a normal message in this channel right away to start using the workspace.",
+      ].join("\n"),
+      inline: false,
+    },
+    {
+      name: "Best for right now",
+      value: assessment.runtimeContractSummary,
+      inline: false,
+    },
+    {
+      name: "First Discord message to try",
+      value: assessment.starterPrompt
+        ? `\`${assessment.starterPrompt}\`\n${assessment.starterPromptReason ?? "Use this as a low-confusion first prompt."}`
+        : "Send a normal message in this channel to start using the workspace.",
+      inline: false,
+    },
+  ];
+
+  if (assessment.warnings.length > 0) {
+    const suggestedCommand = assessment.recommendedAction?.type === "set-agent" && assessment.recommendedAction.agentType
+      ? `Run \`/agent set type:${assessment.recommendedAction.agentType}\` in this channel if you want Discord to follow that project-native runtime.`
+      : "Review the current workspace signals before selecting a specialized runtime.";
+    fields.push({
+      name: "Workspace signal",
+      value: `${assessment.warnings[0]}\n${suggestedCommand}`,
+      inline: false,
+    });
+  }
 
   await interaction.editReply({
     embeds: [
       {
-        title: L("Project Registered", "프로젝트 등록됨"),
-        description: L(`This channel is now linked to:\n\`${projectPath}\``, `이 채널이 연결되었습니다:\n\`${projectPath}\``),
+        title: "Project Registered",
+        description: `This channel is now linked to:\n\`${projectPath}\``,
         color: 0x00ff00,
-        fields: [
-          { name: L("Status", "상태"), value: L("🔴 Offline", "🔴 오프라인"), inline: true },
-          { name: L("Auto-approve", "자동 승인"), value: L("Off", "꺼짐"), inline: true },
-        ],
+        fields,
       },
     ],
   });

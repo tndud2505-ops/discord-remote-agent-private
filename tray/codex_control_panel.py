@@ -58,6 +58,10 @@ usage_data = None
 usage_last_fetched = None
 last_usage_attempt = 0.0
 last_usage_error = ""
+registry_snapshot = None
+registry_last_fetched = None
+registry_error = ""
+registry_error_detail = ""
 control_panel = None
 
 
@@ -178,6 +182,12 @@ def open_github():
 
 def open_issues():
     webbrowser.open(ISSUES_URL)
+
+
+def open_onboarding_guide() -> None:
+    target = BOT_DIR / "docs" / "PROJECT_ONBOARDING.md"
+    if target.exists():
+        subprocess.Popen(["xdg-open", str(target)])
 
 
 def is_autostart_enabled() -> bool:
@@ -501,13 +511,102 @@ def fetched_label() -> str:
     return L(f"Updated {ago // 3600}h ago", f"{ago // 3600}시간 전 갱신")
 
 
+def workspace_mode_legend() -> str:
+    return (
+        "Generic = no custom setup needed | Guided = a README or stable commands help Codex | "
+        "Native = project-specific runtime contract detected"
+    )
+
+
+def workspace_mode_help() -> str:
+    return (
+        "Channel mode changes which runtime Discord will target. Project readiness describes how "
+        "much workspace-specific structure was detected on disk."
+    )
+
+
+def workspace_registry_intro() -> str:
+    return (
+        "This panel mirrors channel-to-project links from the local controller database. Register "
+        "a workspace from Discord first, then use this view to review mode alignment and next steps."
+    )
+
+
+def workspace_registry_quick_start() -> str:
+    return (
+        "Quick start: 1) Run /register in Discord. 2) Keep Generic for normal repos. 3) Switch "
+        "modes only when the workspace has its own runtime contract."
+    )
+
+
+def registry_fetched_label() -> str:
+    if not registry_last_fetched:
+        return ""
+    ago = int(time.time() - registry_last_fetched)
+    if ago < 60:
+        return "Registry updated just now"
+    if ago < 3600:
+        return f"Registry updated {ago // 60}m ago"
+    return f"Registry updated {ago // 3600}h ago"
+
+
+def load_registry_snapshot() -> dict | None:
+    global registry_error, registry_error_detail
+    cli_path = BOT_DIR / "dist" / "desktop" / "registry-cli.js"
+    if not cli_path.exists():
+        registry_error = "Registry CLI is not built yet."
+        registry_error_detail = "Run npm run build, then reload this panel."
+        return None
+
+    try:
+        result = subprocess.run(
+            ["node", str(cli_path), "snapshot"],
+            cwd=str(BOT_DIR),
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+    except Exception as exc:
+        registry_error = str(exc)
+        registry_error_detail = ""
+        return None
+
+    lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    if not lines:
+        registry_error = "Registry CLI returned no JSON payload."
+        registry_error_detail = ""
+        return None
+
+    try:
+        payload = json.loads(lines[-1])
+    except json.JSONDecodeError:
+        registry_error = "Registry CLI returned an unreadable payload."
+        registry_error_detail = ""
+        return None
+
+    registry_error = str(payload.get("error") or "")
+    registry_error_detail = str(payload.get("suggestion") or payload.get("detail") or "")
+    snapshot = payload.get("snapshot")
+    return snapshot if isinstance(snapshot, dict) else None
+
+
+def refresh_registry_snapshot() -> bool:
+    global registry_snapshot, registry_last_fetched
+    snapshot = load_registry_snapshot()
+    registry_snapshot = snapshot
+    registry_last_fetched = time.time()
+    return snapshot is not None
+
+
 class ControlPanel:
     def __init__(self) -> None:
         self.root = tk.Tk()
         self.root.title("Codex Discord Bot")
-        self.root.geometry("460x700")
+        panel_height = min(880, max(720, self.root.winfo_screenheight() - 80))
+        self.root.geometry(f"500x{panel_height}")
         self.root.configure(bg=BG_DARK)
-        self.root.resizable(False, False)
+        self.root.resizable(True, True)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
 
         self.style = ttk.Style()
@@ -526,12 +625,31 @@ class ControlPanel:
             except Exception:
                 self.icon_image = None
 
-        self.container = tk.Frame(self.root, bg=BG_DARK)
-        self.container.pack(fill="both", expand=True, padx=24, pady=20)
+        self.viewport = tk.Frame(self.root, bg=BG_DARK)
+        self.viewport.pack(fill="both", expand=True)
+
+        self.canvas = tk.Canvas(self.viewport, bg=BG_DARK, highlightthickness=0)
+        self.canvas.pack(side="left", fill="both", expand=True)
+
+        self.scrollbar = ttk.Scrollbar(self.viewport, orient="vertical", command=self.canvas.yview)
+        self.scrollbar.pack(side="right", fill="y")
+        self.canvas.configure(yscrollcommand=self.scrollbar.set)
+
+        self.container = tk.Frame(self.canvas, bg=BG_DARK)
+        self.container_window = self.canvas.create_window((0, 0), window=self.container, anchor="nw")
+        self.container.bind(
+            "<Configure>",
+            lambda _event: self.canvas.configure(scrollregion=self.canvas.bbox("all")),
+        )
+        self.canvas.bind(
+            "<Configure>",
+            lambda event: self.canvas.itemconfigure(self.container_window, width=event.width),
+        )
 
         self.root.after(100, self.refresh_ui)
         self.root.after(5000, self.refresh_status_loop)
         self.root.after(60_000, self.refresh_usage_loop)
+        self.root.after(90_000, self.refresh_registry_loop)
 
     def close(self) -> None:
         self.root.destroy()
@@ -547,6 +665,15 @@ class ControlPanel:
         fetch_usage(force=False)
         self.refresh_ui()
         self.root.after(60_000, self.refresh_usage_loop)
+
+    def refresh_registry_loop(self) -> None:
+        refresh_registry_snapshot()
+        self.refresh_ui()
+        self.root.after(90_000, self.refresh_registry_loop)
+
+    def manual_registry_refresh(self) -> None:
+        refresh_registry_snapshot()
+        self.refresh_ui()
 
     def refresh_ui(self) -> None:
         current_running = is_running()
@@ -642,8 +769,8 @@ class ControlPanel:
             usage_button = self.make_button(
                 self.container,
                 L("Load Usage Info", "사용량 정보 불러오기"),
-                BUTTON_SECONDARY,
-                BUTTON_SECONDARY_ACTIVE,
+                BG_BUTTON,
+                FG_WHITE,
                 lambda: self.manual_usage_refresh(),
             )
             usage_button.pack(fill="x", pady=(0, ypad))
@@ -657,6 +784,8 @@ class ControlPanel:
                 full=True,
             )
             usage_button.pack(fill="x", pady=(0, ypad))
+
+        self.build_registry_panel(ypad)
 
         if has_env:
             button_row = tk.Frame(self.container, bg=BG_DARK)
@@ -723,6 +852,235 @@ class ControlPanel:
         fn()
         fetch_usage(force=True)
         self.refresh_ui()
+
+    def build_registry_panel(self, ypad: int) -> None:
+        panel = self.round_panel(self.container)
+        panel.pack(fill="x", pady=(0, ypad))
+
+        header = tk.Frame(panel, bg=BG_PANEL)
+        header.pack(fill="x", padx=14, pady=(12, 8))
+        tk.Label(
+            header,
+            text="Workspace Registry",
+            font=("Helvetica", 12, "bold"),
+            bg=BG_PANEL,
+            fg=FG_WHITE,
+        ).pack(side="left")
+        tk.Button(
+            header,
+            text="Guide",
+            command=open_onboarding_guide,
+            bg=BG_BUTTON,
+            fg=FG_WHITE,
+            relief="flat",
+            bd=0,
+            activebackground=BG_BUTTON,
+            activeforeground=FG_WHITE,
+            cursor="hand2",
+            font=("Helvetica", 9, "bold"),
+            padx=10,
+            pady=6,
+        ).pack(side="right")
+        tk.Button(
+            header,
+            text="Reload",
+            command=self.manual_registry_refresh,
+            bg=BG_BUTTON,
+            fg=FG_WHITE,
+            relief="flat",
+            bd=0,
+            activebackground=BG_BUTTON,
+            activeforeground=FG_WHITE,
+            cursor="hand2",
+            font=("Helvetica", 9, "bold"),
+            padx=10,
+            pady=6,
+        ).pack(side="right", padx=(0, 8))
+
+        if not registry_snapshot:
+            title = "Workspace registry needs attention" if registry_error else "Workspace registry is loading"
+            body = (
+                "The Linux control panel could not read the local registry snapshot yet. Fix the local controller "
+                "database or rebuild the desktop registry CLI, then reload this section."
+                if registry_error
+                else workspace_registry_intro()
+            )
+            detail = registry_error_detail or registry_error or workspace_registry_quick_start()
+
+            tk.Label(panel, text=title, font=("Helvetica", 11, "bold"), bg=BG_PANEL, fg=FG_WHITE).pack(anchor="w", padx=14)
+            tk.Label(
+                panel,
+                text=body,
+                justify="left",
+                wraplength=430,
+                font=("Helvetica", 9),
+                bg=BG_PANEL,
+                fg=FG_MUTED,
+            ).pack(anchor="w", padx=14, pady=(6, 4))
+            tk.Label(
+                panel,
+                text=detail,
+                justify="left",
+                wraplength=430,
+                font=("Helvetica", 8),
+                bg=BG_PANEL,
+                fg=FG_DIM,
+            ).pack(anchor="w", padx=14, pady=(0, 12))
+            return
+
+        summary = registry_snapshot.get("summary") if isinstance(registry_snapshot.get("summary"), dict) else {}
+        registrations = registry_snapshot.get("registrations") if isinstance(registry_snapshot.get("registrations"), list) else []
+        total = int(summary.get("totalRegistrations", 0))
+        warning_count = int(summary.get("warningCount", 0))
+        generic_count = int(summary.get("genericCount", 0))
+        guided_count = int(summary.get("guidedCount", 0))
+        native_count = int(summary.get("nativeControlPlaneCount", 0))
+
+        tk.Label(
+            panel,
+            text=f"{total} registered channel(s) | {warning_count} warning(s)",
+            font=("Helvetica", 10, "bold"),
+            bg=BG_PANEL,
+            fg=FG_WHITE,
+        ).pack(anchor="w", padx=14)
+        tk.Label(
+            panel,
+            text=f"Generic {generic_count} | Guided {guided_count} | Native {native_count}",
+            font=("Helvetica", 9),
+            bg=BG_PANEL,
+            fg=FG_MUTED,
+        ).pack(anchor="w", padx=14, pady=(4, 0))
+
+        meta = registry_fetched_label() or "Runtime signals are detected from each registered project path."
+        tk.Label(
+            panel,
+            text=meta,
+            font=("Helvetica", 8),
+            bg=BG_PANEL,
+            fg=FG_DIM,
+        ).pack(anchor="w", padx=14, pady=(4, 0))
+        tk.Label(
+            panel,
+            text=workspace_mode_legend(),
+            justify="left",
+            wraplength=430,
+            font=("Helvetica", 8),
+            bg=BG_PANEL,
+            fg=FG_DIM,
+        ).pack(anchor="w", padx=14, pady=(6, 0))
+        tk.Label(
+            panel,
+            text=workspace_mode_help(),
+            justify="left",
+            wraplength=430,
+            font=("Helvetica", 8),
+            bg=BG_PANEL,
+            fg=FG_DIM,
+        ).pack(anchor="w", padx=14, pady=(4, 0))
+
+        if not registrations:
+            tk.Label(
+                panel,
+                text="No registered workspaces yet",
+                font=("Helvetica", 10, "bold"),
+                bg=BG_PANEL,
+                fg=FG_WHITE,
+            ).pack(anchor="w", padx=14, pady=(10, 0))
+            tk.Label(
+                panel,
+                text=workspace_registry_quick_start(),
+                justify="left",
+                wraplength=430,
+                font=("Helvetica", 9),
+                bg=BG_PANEL,
+                fg=FG_MUTED,
+            ).pack(anchor="w", padx=14, pady=(6, 12))
+            return
+
+        warnings = [item for item in registrations if isinstance(item, dict) and item.get("health") == "warning"]
+        headline = (
+            "Mode mismatches to fix"
+            if warnings
+            else "All registered channels currently align with their detected workspace fit."
+        )
+        headline_color = "#ffb347" if warnings else "#7ddc96"
+        tk.Label(
+            panel,
+            text=headline,
+            font=("Helvetica", 10, "bold"),
+            bg=BG_PANEL,
+            fg=headline_color,
+        ).pack(anchor="w", padx=14, pady=(10, 0))
+
+        if not warnings:
+            tk.Label(
+                panel,
+                text="Generic mode remains the default for ordinary repos. Switch only when a workspace has its own runtime contract.",
+                justify="left",
+                wraplength=430,
+                font=("Helvetica", 9),
+                bg=BG_PANEL,
+                fg=FG_MUTED,
+            ).pack(anchor="w", padx=14, pady=(6, 12))
+            return
+
+        for item in warnings[:3]:
+            channel_id = str(item.get("channelId") or "unknown-channel")
+            assigned_mode = item.get("assignedMode") if isinstance(item.get("assignedMode"), dict) else {}
+            best_fit = item.get("bestFit") if isinstance(item.get("bestFit"), dict) else {}
+            recommended = item.get("recommendedAction") if isinstance(item.get("recommendedAction"), dict) else {}
+            warnings_list = item.get("warnings") if isinstance(item.get("warnings"), list) else []
+            primary_warning = str(warnings_list[0]) if warnings_list else "Review this channel's assigned mode."
+            discord_fix = str(recommended.get("discordCommand") or "").strip()
+
+            tk.Label(
+                panel,
+                text=f"<#{channel_id}> | {assigned_mode.get('title', 'Assigned mode')} -> {best_fit.get('title', 'Detected fit')}",
+                justify="left",
+                wraplength=430,
+                font=("Helvetica", 9, "bold"),
+                bg=BG_PANEL,
+                fg=FG_WHITE,
+            ).pack(anchor="w", padx=14, pady=(8, 0))
+            tk.Label(
+                panel,
+                text=primary_warning,
+                justify="left",
+                wraplength=430,
+                font=("Helvetica", 9),
+                bg=BG_PANEL,
+                fg=FG_MUTED,
+            ).pack(anchor="w", padx=14, pady=(2, 0))
+            if discord_fix:
+                tk.Label(
+                    panel,
+                    text=f"Discord fix: {discord_fix}",
+                    justify="left",
+                    wraplength=430,
+                    font=("Helvetica", 8, "bold"),
+                    bg=BG_PANEL,
+                    fg="#ffd666",
+                ).pack(anchor="w", padx=14, pady=(2, 0))
+
+        remaining = len(warnings) - 3
+        if remaining > 0:
+            tk.Label(
+                panel,
+                text=f"{remaining} more warning channel(s) remain in the registry.",
+                font=("Helvetica", 8),
+                bg=BG_PANEL,
+                fg=FG_DIM,
+            ).pack(anchor="w", padx=14, pady=(8, 0))
+
+        tk.Label(
+            panel,
+            text="Use /agent clear to return to Generic mode, or /agent set type:<agent> when the workspace really has a project-native runtime.",
+            justify="left",
+            wraplength=430,
+            font=("Helvetica", 8),
+            bg=BG_PANEL,
+            fg=FG_DIM,
+        ).pack(anchor="w", padx=14, pady=(8, 12))
 
     def separator(self) -> None:
         tk.Frame(self.container, bg=SEP_COLOR, height=1).pack(fill="x", pady=(4, 14))
@@ -812,6 +1170,7 @@ def main() -> None:
     check_for_updates()
     load_usage_cache()
     fetch_usage(force=False)
+    refresh_registry_snapshot()
     control_panel = ControlPanel()
     control_panel.run()
 

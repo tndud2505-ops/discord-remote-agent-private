@@ -1,4 +1,5 @@
 export type SessionStatus = "online" | "offline" | "waiting" | "idle";
+export type ChannelAgentType = string;
 
 export interface Project {
   channel_id: string;
@@ -15,4 +16,20 @@ export interface Session {
   status: SessionStatus;
   last_activity: string | null;
   created_at: string;
+}
+
+export interface ChannelAgent {
+  channel_id: string;
+  guild_id: string;
+  agent_type: ChannelAgentType;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CustomAgent {
+  type: ChannelAgentType;
+  label: string;
+  description: string;
+  created_at: string;
+  updated_at: string;
 }

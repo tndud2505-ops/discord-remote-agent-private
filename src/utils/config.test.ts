@@ -8,11 +8,13 @@ describe("config", () => {
     // Set valid env vars
     process.env.DISCORD_BOT_TOKEN = "test-token";
     process.env.DISCORD_GUILD_ID = "test-guild";
+    delete process.env.DISCORD_GUILD_IDS;
     process.env.ALLOWED_USER_IDS = "user1,user2";
     process.env.BASE_PROJECT_DIR = "/projects";
     // Clear optional vars to use defaults
     delete process.env.RATE_LIMIT_PER_MINUTE;
     delete process.env.SHOW_COST;
+    delete process.env.GITHUB_AI_REVIEW_PROJECT_PATH;
   });
 
   afterEach(() => {
@@ -24,8 +26,18 @@ describe("config", () => {
     const config = loadConfig();
     expect(config.DISCORD_BOT_TOKEN).toBe("test-token");
     expect(config.DISCORD_GUILD_ID).toBe("test-guild");
+    expect(config.DISCORD_GUILD_IDS).toEqual(["test-guild"]);
     expect(config.ALLOWED_USER_IDS).toEqual(["user1", "user2"]);
     expect(config.BASE_PROJECT_DIR).toBe("/projects");
+  });
+
+  it("parses multiple guild ids", async () => {
+    delete process.env.DISCORD_GUILD_ID;
+    process.env.DISCORD_GUILD_IDS = "guild-a, guild-b , guild-c";
+    const { loadConfig } = await import("./config.js");
+    const config = loadConfig();
+    expect(config.DISCORD_GUILD_ID).toBe("guild-a");
+    expect(config.DISCORD_GUILD_IDS).toEqual(["guild-a", "guild-b", "guild-c"]);
   });
 
   it("uses default values for optional fields", async () => {
@@ -33,6 +45,14 @@ describe("config", () => {
     const config = loadConfig();
     expect(config.RATE_LIMIT_PER_MINUTE).toBe(10);
     expect(config.SHOW_COST).toBe(true);
+    expect(config.GITHUB_AI_REVIEW_PROJECT_PATH).toBeUndefined();
+  });
+
+  it("parses optional GitHub AI review project path", async () => {
+    process.env.GITHUB_AI_REVIEW_PROJECT_PATH = " C:\\DeVelop\\searching_github_issue ";
+    const { loadConfig } = await import("./config.js");
+    const config = loadConfig();
+    expect(config.GITHUB_AI_REVIEW_PROJECT_PATH).toBe("C:\\DeVelop\\searching_github_issue");
   });
 
   it("parses ALLOWED_USER_IDS with spaces", async () => {

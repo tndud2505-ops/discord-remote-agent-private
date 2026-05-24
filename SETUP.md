@@ -2,7 +2,7 @@
 
 Complete setup guide for running `codex-discord` on macOS, Linux, or Windows.
 
-> **[한국어 문서](docs/SETUP.kr.md)** | **[README](README.md)**
+> **[README](README.md)**
 
 This guide covers:
 
@@ -122,6 +122,7 @@ In `OAuth2 -> URL Generator`:
   - `Read Message History`
   - `Use Slash Commands`
   - `Attach Files`
+  - `Manage Messages` (required for `/purge`)
 
 <p align="center">
   <img src="docs/discord-scopes.png" alt="Discord OAuth2 scopes" width="520">
@@ -143,6 +144,7 @@ Then collect:
 
 - `DISCORD_GUILD_ID`
   - right-click the server name and copy server ID
+  - if you want the same bot in multiple servers, use `DISCORD_GUILD_IDS` with comma-separated server IDs
 - `ALLOWED_USER_IDS`
   - right-click your user and copy user ID
   - you can provide multiple IDs separated by commas
@@ -151,6 +153,8 @@ Example:
 
 ```env
 DISCORD_GUILD_ID=your_server_id
+# or:
+# DISCORD_GUILD_IDS=your_server_id
 ALLOWED_USER_IDS=your_user_id
 ```
 
@@ -167,6 +171,7 @@ Fill it in:
 ```env
 DISCORD_BOT_TOKEN=your_bot_token
 DISCORD_GUILD_ID=your_server_id
+# or: DISCORD_GUILD_IDS=server_id_1,server_id_2
 ALLOWED_USER_IDS=your_user_id
 BASE_PROJECT_DIR=/Users/you/projects
 RATE_LIMIT_PER_MINUTE=10
@@ -178,7 +183,8 @@ SHOW_COST=false
 | Variable | Meaning |
 |---|---|
 | `DISCORD_BOT_TOKEN` | Bot token from Discord Developer Portal |
-| `DISCORD_GUILD_ID` | Discord server ID |
+| `DISCORD_GUILD_ID` | Primary Discord server ID |
+| `DISCORD_GUILD_IDS` | Optional comma-separated list of server IDs to register slash commands into |
 | `ALLOWED_USER_IDS` | Comma-separated list of users allowed to control the bot |
 | `BASE_PROJECT_DIR` | Root directory the bot is allowed to register projects under |
 | `RATE_LIMIT_PER_MINUTE` | Per-user Discord prompt limit |
@@ -252,7 +258,7 @@ Behavior:
 
 - `systemd --user` service for the bot
 - tray app if a desktop session is available
-- tray menu can open a separate control panel with status, usage, and bot actions
+- tray menu can open a separate control panel with status, usage, workspace registry checks, and bot actions
 - headless-friendly if no GUI is present
 
 ### Windows
@@ -276,6 +282,8 @@ Behavior:
 - tray companion app when available
 - foreground mode for debugging
 - the tray panel shows bot status, controls, and cached Codex usage
+- workspace warning cards in the tray can apply the suggested mode directly or copy the matching Discord fix command
+- changing a channel mode from the tray clears the stored Codex thread so the next turn uses the newly selected mode
 - the launcher auto-detects a working Codex command on Windows and caches it in `~/.codex/codex-discord-runtime.json`
 
 ## 7. First Discord Test
@@ -289,31 +297,40 @@ Behavior:
 
 3. Choose a folder under `BASE_PROJECT_DIR`.
    You can pick a nested path like `apps/api-server` as well.
-4. Send a normal message like:
+4. Read the `/register` result before doing anything else.
+   It separates `Assigned mode`, `Mode fit`, and `Project readiness`, includes the exact `/agent set` or `/agent clear` command when the workspace signals suggest a safer channel mode, and suggests a concrete first Discord message to try.
+5. Send a normal message like:
 
 ```text
 analyze this project
 ```
 
-5. Confirm the bot replies and, if needed, shows approval buttons.
+If the registered folder is brand-new or nearly empty, use this instead:
+
+```text
+inspect this folder and suggest the first setup steps
+```
+
+6. Confirm the bot replies and, if needed, shows approval buttons.
 
 Recommended follow-up checks:
 
 - `/status`
-- `/sessions`
-- `/last`
-- `/usage`
+- `/agent status` if you want the current mode-fit summary plus a suggested first message again
+- `/agent list` if you want the generic-vs-specialized mode explanation in Discord
+- `/help`
 
-## 8. How Session Discovery Works
+Optional for specialized workspaces only:
 
-`/sessions` does not only list sessions started by the Discord bot.
+- `/agent set type:<kiwoom|image-to-video|used-market-full|github-ai-review>`
+- `/agent clear` if a channel should go back to generic mode later
 
-It also reads local Codex thread metadata from:
+## 8. How Channel Sessions Work
 
-- `~/.codex/state_*.sqlite`
-- rollout paths tracked in that state DB
+Discord channels keep their active Codex session in the local SQLite database.
+The bot resumes saved thread IDs through the Codex app-server and does not read local `~/.codex` state files directly.
 
-Threads are filtered by project path (`cwd`), so if you used VS Code Codex in the same project folder, that thread can appear in Discord.
+If a stored thread becomes stale or missing, the bot clears that saved thread ID and the next normal message starts a fresh Codex session for the selected agent.
 
 ## 9. Attachments and Local Files
 
@@ -384,20 +401,12 @@ Foreground mode is the fastest way to debug:
 win-start.bat --fg
 ```
 
-### `/sessions` shows nothing
-
-Possible reasons:
-
-- no prior Codex thread exists for that project path
-- your VS Code Codex thread used a different working directory
-- `~/.codex` has no readable state database yet
-
 ### The bot stopped responding after working once
 
 Check:
 
 - `bot.log`
-- `bot-error.log`
+- `bot.err.log`
 - launcher status command for your platform
 
 If needed, stop and start again.

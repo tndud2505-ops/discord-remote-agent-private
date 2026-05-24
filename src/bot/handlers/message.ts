@@ -1,5 +1,6 @@
 import { Message, TextChannel, Attachment, ActionRowBuilder, ButtonBuilder, ButtonStyle } from "discord.js";
-import { getProject } from "../../db/database.js";
+import { getChannelAgentType, getProject } from "../../db/database.js";
+import { getAgentProfile } from "../../agents/profiles.js";
 import { isAllowedUser, checkRateLimit } from "../../security/guard.js";
 import { sessionManager } from "../../codex/session-manager.js";
 import fs from "node:fs";
@@ -7,6 +8,8 @@ import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Readable } from "node:stream";
 import { L } from "../../utils/i18n.js";
+import { handleUsedMarketWatchMessage } from "../../domain/used-market-full.js";
+import { handleGithubAiReviewMessage } from "../../domain/github-ai-review.js";
 
 const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
 const BLOCKED_EXTENSIONS = new Set([
@@ -58,7 +61,15 @@ async function downloadAttachment(
 export async function handleMessage(message: Message): Promise<void> {
   if (message.author.bot || !message.guild) return;
 
+  const agentType = getChannelAgentType(message.channelId);
   const project = getProject(message.channelId);
+  const agentProfile = agentType ? getAgentProfile(agentType) : null;
+  const allowsCodexMessages = Boolean(agentProfile?.allowsMessageTasks && project);
+
+  if (!allowsCodexMessages) {
+    return;
+  }
+
   if (!project) return;
 
   if (!isAllowedUser(message.author.id)) {
@@ -113,6 +124,20 @@ export async function handleMessage(message: Message): Promise<void> {
   if (!prompt) return;
 
   const channel = message.channel as TextChannel;
+
+  if (agentType === "used-market-full") {
+    const handled = await handleUsedMarketWatchMessage(message, project.project_path);
+    if (handled) {
+      return;
+    }
+  }
+
+  if (agentType === "github-ai-review") {
+    const handled = await handleGithubAiReviewMessage(message, project.project_path);
+    if (handled) {
+      return;
+    }
+  }
 
   if (sessionManager.isActive(message.channelId)) {
     if (sessionManager.hasQueue(message.channelId)) {

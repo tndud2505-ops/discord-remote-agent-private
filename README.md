@@ -9,7 +9,7 @@ Run Codex on your own machine, keep one Discord channel mapped to one project fo
 
 **No manually pasted API key required.** The bot uses your local `codex login` session.
 
-> **[한국어 문서](docs/README.kr.md)** | **[Setup Guide](SETUP.md)**
+> **[Setup Guide](SETUP.md)**
 
 ## What This Project Is
 
@@ -19,11 +19,8 @@ It gives you a Discord-native control surface for Codex:
 
 - register a Discord channel to a local folder
 - send normal messages to start or continue a Codex thread
-- resume existing local Codex threads for that project
 - approve file edits and command execution from Discord buttons
-- stop active turns, inspect the queue, and fetch the last response
-
-Because it reads local Codex thread storage under `~/.codex`, threads created in VS Code Codex can also show up in `/sessions` for the same project path.
+- stop active turns and queue follow-up prompts while a task is running
 
 ## Why Use Discord for Codex?
 
@@ -37,15 +34,14 @@ Because it reads local Codex thread storage under `~/.codex`, threads created in
 
 - Uses your logged-in Codex account via `codex login`
 - One Discord channel = one local project directory
-- Resume existing Codex threads from local `~/.codex` state
-- Works with threads created by this bot and with VS Code Codex threads for the same project path
+- Keeps one active Codex session per registered Discord channel
 - Discord approval UI for tool calls and file changes
 - Interactive user-input questions from Codex surfaced in Discord
 - Stop active turns from a button or `/stop`
 - Queue follow-up prompts while a task is already running
 - Attachment support for images and files
-- Codex usage snapshot from Discord with `/usage`
-- Desktop control panels on Linux and Windows can also show the same cached Codex usage snapshot
+- Upload generated `.mp4`, `.webm`, `.mov`, and `.gif` results back into Discord
+- Desktop control panels on Linux and Windows can also show the same cached Codex usage snapshot plus workspace registry mode-alignment guidance
 - SQLite-backed project/session mapping
 - Allowed-user whitelist, rate limiting, and path validation
 - Background launchers for macOS, Linux, and Windows
@@ -62,13 +58,11 @@ Because it reads local Codex thread storage under `~/.codex`, threads created in
 [Codex session manager]
     |
     +--> Codex app-server protocol
-    +--> ~/.codex state_*.sqlite
-    +--> rollout JSONL logs
+    +--> Discord controller SQLite session IDs
 ```
 
 - The bot stores channel-to-project mappings in local SQLite.
 - When a message arrives, it starts or resumes a Codex thread for that project.
-- `/sessions` reads local Codex thread metadata and lets you resume an existing thread.
 - Assistant output is streamed back into Discord and split safely for long messages and code blocks.
 
 ## Requirements
@@ -77,7 +71,7 @@ Because it reads local Codex thread storage under `~/.codex`, threads created in
 - Codex CLI installed: `@openai/codex`
 - Logged in locally with `codex login`
 - A Discord bot token
-- A Discord server ID and allowed user ID list
+- One or more Discord server IDs and allowed user ID list
 
 ## Installation
 
@@ -94,12 +88,7 @@ install.bat
 
 ## Setup Guides
 
-| Language | Guide |
-|---|---|
-| English | [SETUP.md](SETUP.md) |
-| Korean | [docs/SETUP.kr.md](docs/SETUP.kr.md) |
-
-If you prefer manual setup or want the full Discord bot creation walkthrough, follow the setup guide.
+If you prefer manual setup or want the full Discord bot creation walkthrough, follow [SETUP.md](SETUP.md).
 
 ## Quick Start
 
@@ -126,6 +115,8 @@ cp .env.example .env
 ```env
 DISCORD_BOT_TOKEN=...
 DISCORD_GUILD_ID=...
+# or multiple servers:
+# DISCORD_GUILD_IDS=your_server_id
 ALLOWED_USER_IDS=your_user_id
 BASE_PROJECT_DIR=/Users/you/projects
 RATE_LIMIT_PER_MINUTE=10
@@ -175,21 +166,32 @@ For setup screenshots and the full step-by-step install guide, see [SETUP.md](SE
 | `/unregister` | Remove the channel-to-project mapping |
 | `/status` | Show registered project status across the server |
 | `/stop` | Interrupt the current Codex turn in this channel |
-| `/auto-approve on\|off` | Toggle approval bypass for the current channel |
-| `/sessions` | List and resume existing local Codex sessions for the project |
-| `/last` | Show the last assistant response from the current session |
-| `/usage` | Show Codex rate-limit usage from your local account |
-| `/queue list` | Show queued prompts for this channel |
-| `/queue clear` | Clear queued prompts |
-| `/clear-sessions` | Remove stored session mappings for the current project |
+| `/agent set type:<kiwoom\|image-to-video\|used-market-full\|github-ai-review>` | Select the specialized agent role for this channel when needed |
+| `/agent clear` | Return the channel to generic mode and restate a safe first prompt |
+| `/agent status` | Show the selected agent role, mode fit, and a low-confusion first prompt |
+| `/agent list` | Explain generic mode and list the specialized agent roles |
+| `/help` | Show a quick Discord-side usage guide |
+| `/purge <count> <scope>` | Bulk-delete recent Discord messages in this channel |
 
 ## Typical Workflow
 
 1. In a Discord channel, run `/register`.
 2. Pick or type a project folder under `BASE_PROJECT_DIR`.
-3. Send a normal message like `fix the failing tests`.
-4. If Codex wants to run a command or edit files, approve or deny in Discord.
-5. Use `/sessions`, `/last`, or `/usage` later to inspect the current project state.
+3. For a normal code project, send a message right away like `analyze this project` or `run the tests`.
+   If you just registered a brand-new or empty folder, start with `inspect this folder and suggest the first setup steps` instead.
+4. Optional: run `/agent list` if you want a quick reminder that generic mode is the default and specialized modes are only for projects with their own runtime contract.
+5. Read the `/register` response:
+   it now separates `Assigned mode`, `Mode fit`, and `Project readiness`, shows the exact `/agent set` or `/agent clear` command when the workspace signals suggest a safer mode change, and suggests a concrete first Discord message to try for that workspace.
+6. Optional: run `/agent set type:<kiwoom|image-to-video|used-market-full|github-ai-review>` if the workspace matches one of those specialized runtimes.
+7. If a channel was specialized earlier but no longer needs that runtime, run `/agent clear` to return it to generic mode.
+8. Continue with normal channel messages such as `check Kiwoom status` or `watch this used-market target`.
+9. If Codex wants to run a command, edit files, or ask a decision question, respond in Discord.
+
+Cleanup tip:
+
+- use `/stop` if a current turn is stuck or no longer needed
+- use `/purge count:<n> scope:bot|all` to clean recent Discord channel messages
+- `/purge` requires both you and the bot to have `Manage Messages` in that channel
 
 ## Project Path Model
 
@@ -203,6 +205,16 @@ The bot enforces a base directory boundary:
 
 This keeps the Discord UI simple while preventing arbitrary path traversal outside the allowed project root.
 
+## Project Readiness
+
+Projects can be attached at different readiness levels:
+
+- `Generic`: no project-side Discord integration required; Codex can still inspect, edit, and run ordinary commands.
+- `Guided`: a small `README` or a clear run/test/build command helps Codex stay consistent.
+- `Native control plane`: the project exposes its own safe CLI, scripts, logs, or result folders and Discord should follow that contract.
+
+See [Project Onboarding Levels](docs/PROJECT_ONBOARDING.md) for the full breakdown.
+
 ## Attachments
 
 When you attach files in Discord:
@@ -213,15 +225,22 @@ When you attach files in Discord:
 - blocked executable types are rejected
 - files over 25 MB are skipped
 
+When Codex generates media files and mentions their paths in its final response:
+
+- `.mp4`, `.webm`, `.mov`, and `.gif` files inside the registered project are detected automatically
+- files up to 25 MB are uploaded back into the Discord channel
+- larger files fall back to a message with the local file path
+
 ## Codex Session Behavior
 
-This project is built around Codex's local storage model:
+This project is built around Codex app-server sessions:
 
-- local thread metadata is read from `~/.codex/state_*.sqlite`
-- rollout logs are read from the JSONL files tracked by that state DB
-- `/sessions` filters threads by project `cwd`
+- each Discord channel stores its active Codex thread ID in SQLite
+- the bot resumes that thread through the Codex app-server instead of reading `~/.codex` files directly
+- if a stored thread can no longer be resumed, the bot clears it and starts fresh on the next message
 
-That means a thread you used in VS Code Codex for the same project can appear in Discord and be resumed there.
+That keeps Discord usage simple: register the project, then continue with normal messages in the same channel.
+If the workspace matches a specialized runtime, select that agent; otherwise generic projects can be used immediately after `/register`.
 
 Practical note:
 
@@ -250,7 +269,7 @@ Practical note:
 
 - `./linux-start.sh` starts the bot via `systemd --user`
 - if a desktop session is available, it also starts the tray app
-- the tray menu can open a separate Linux control panel for status, usage, and bot controls
+- the tray menu can open a separate Linux control panel for status, usage, workspace registry checks, and bot controls
 - `./linux-start.sh --fg` runs foreground mode for debugging
 
 ### Windows
@@ -259,6 +278,8 @@ Practical note:
 - `win-start.bat --fg` runs foreground mode
 - `win-start.bat --stop` stops the bot
 - the tray panel can show status, controls, and cached Codex usage
+- workspace warning cards in the tray can apply the suggested mode directly or copy the matching Discord fix command
+- changing a channel mode from the tray also clears the stored Codex thread so the next turn starts in the newly selected mode
 - the Windows launcher reuses the detected Codex command on future runs
 
 ## Development

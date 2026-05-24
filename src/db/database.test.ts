@@ -13,16 +13,23 @@ vi.mock("better-sqlite3", async () => {
 });
 
 import {
+  clearChannelAgent,
+  deleteCustomAgent,
+  getChannelAgent,
+  getChannelAgentType,
+  getCustomAgent,
+  listCustomAgents,
   initDatabase,
   registerProject,
   unregisterProject,
   getProject,
   getAllProjects,
   setAutoApprove,
+  upsertChannelAgent,
+  upsertCustomAgent,
   upsertSession,
   getSession,
   updateSessionStatus,
-  getAllSessions,
 } from "./database.js";
 
 describe("database", () => {
@@ -49,6 +56,20 @@ describe("database", () => {
       expect(project!.project_path).toBe("/new/path");
     });
 
+    it("registerProject updates the folder without deleting saved session, agent, or auto approve state", () => {
+      registerProject("ch1", "/old/path", "guild1");
+      setAutoApprove("ch1", true);
+      upsertChannelAgent("ch1", "guild1", "kiwoom");
+      upsertSession("s1", "ch1", "thread-1", "idle");
+
+      registerProject("ch1", "/new/path", "guild1");
+
+      expect(getProject("ch1")!.project_path).toBe("/new/path");
+      expect(getProject("ch1")!.auto_approve).toBe(1);
+      expect(getChannelAgentType("ch1")).toBe("kiwoom");
+      expect(getSession("ch1")!.session_id).toBe("thread-1");
+    });
+
     it("getProject returns undefined for non-existent channel", () => {
       expect(getProject("nonexistent")).toBeUndefined();
     });
@@ -70,6 +91,14 @@ describe("database", () => {
       expect(getSession("ch1")).toBeUndefined();
     });
 
+    it("unregisterProject also clears agent selection", () => {
+      registerProject("ch1", "/p1", "guild1");
+      upsertChannelAgent("ch1", "guild1", "kiwoom");
+
+      unregisterProject("ch1");
+      expect(getChannelAgent("ch1")).toBeUndefined();
+    });
+
     it("setAutoApprove toggles auto_approve flag", () => {
       registerProject("ch1", "/p1", "guild1");
       expect(getProject("ch1")!.auto_approve).toBe(0);
@@ -80,9 +109,70 @@ describe("database", () => {
       setAutoApprove("ch1", false);
       expect(getProject("ch1")!.auto_approve).toBe(0);
     });
+
+    it("registerProject leaves agent selection unset", () => {
+      registerProject("ch1", "/p1", "guild1");
+      expect(getChannelAgentType("ch1")).toBeNull();
+    });
+  });
+
+  describe("channel agent CRUD", () => {
+    it("upsertChannelAgent + getChannelAgent", () => {
+      upsertChannelAgent("ch1", "guild1", "kiwoom");
+      const agent = getChannelAgent("ch1");
+      expect(agent).toBeDefined();
+      expect(agent!.agent_type).toBe("kiwoom");
+    });
+
+    it("upsertChannelAgent replaces existing type", () => {
+      upsertChannelAgent("ch1", "guild1", "image-to-video");
+      upsertChannelAgent("ch1", "guild1", "github-ai-review");
+      expect(getChannelAgentType("ch1")).toBe("github-ai-review");
+    });
+
+    it("clearChannelAgent returns the channel to generic mode", () => {
+      upsertChannelAgent("ch1", "guild1", "kiwoom");
+      clearChannelAgent("ch1");
+      expect(getChannelAgent("ch1")).toBeUndefined();
+      expect(getChannelAgentType("ch1")).toBeNull();
+    });
   });
 
   // ─── Session CRUD ───
+
+  describe("custom agent CRUD", () => {
+    it("upsertCustomAgent stores and returns a custom agent definition", () => {
+      upsertCustomAgent("brand-audit", "Brand Audit", "Review naming, UX copy, and visible product trust cues.");
+
+      const agent = getCustomAgent("brand-audit");
+      expect(agent).toBeDefined();
+      expect(agent!.type).toBe("brand-audit");
+      expect(agent!.label).toBe("Brand Audit");
+      expect(agent!.description).toContain("UX copy");
+    });
+
+    it("listCustomAgents returns custom agents in label order", () => {
+      upsertCustomAgent("ops-notes", "Ops Notes", "Summarize release and incident follow-up work.");
+      upsertCustomAgent("brand-audit", "Brand Audit", "Review naming, UX copy, and visible product trust cues.");
+
+      expect(listCustomAgents().map((agent) => agent.type)).toEqual([
+        "brand-audit",
+        "ops-notes",
+      ]);
+    });
+
+    it("deleteCustomAgent removes a saved custom agent definition", () => {
+      upsertCustomAgent("brand-audit", "Brand Audit", "Review naming, UX copy, and visible product trust cues.");
+
+      expect(deleteCustomAgent("brand-audit")).toBe(true);
+      expect(getCustomAgent("brand-audit")).toBeUndefined();
+      expect(listCustomAgents()).toEqual([]);
+    });
+
+    it("deleteCustomAgent returns false when the custom agent does not exist", () => {
+      expect(deleteCustomAgent("missing-agent")).toBe(false);
+    });
+  });
 
   describe("session CRUD", () => {
     beforeEach(() => {
@@ -105,6 +195,13 @@ describe("database", () => {
       expect(session!.status).toBe("idle");
     });
 
+    it("upsertSession keeps only one session row per channel", () => {
+      upsertSession("s1", "ch1", "thread-1", "online");
+      upsertSession("s2", "ch1", "thread-2", "idle");
+
+      expect(getSession("ch1")!.session_id).toBe("thread-2");
+    });
+
     it("upsertSession with null sessionId", () => {
       upsertSession("s1", "ch1", null, "online");
       const session = getSession("ch1");
@@ -117,18 +214,5 @@ describe("database", () => {
       expect(getSession("ch1")!.status).toBe("waiting");
     });
 
-    it("getAllSessions joins with projects", () => {
-      registerProject("ch2", "/p2", "guild1");
-      upsertSession("s1", "ch1", null, "online");
-      upsertSession("s2", "ch2", null, "idle");
-      const sessions = getAllSessions("guild1");
-      expect(sessions).toHaveLength(2);
-      expect(sessions[0].project_path).toBeDefined();
-    });
-
-    it("getAllSessions returns empty for guild with no sessions", () => {
-      registerProject("ch2", "/p2", "guild2");
-      expect(getAllSessions("guild2")).toHaveLength(0);
-    });
   });
 });

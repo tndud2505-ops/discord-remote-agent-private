@@ -3,51 +3,8 @@ import { createInterface } from "node:readline";
 import { EventEmitter } from "node:events";
 import { resolveCodexCommand } from "./command-resolver.js";
 
-export interface CodexTurn {
+interface CodexThreadSummary {
   id: string;
-  status: string | { type: string };
-  error?: { message?: string; additionalDetails?: string | null } | null;
-  items: CodexThreadItem[];
-}
-
-export type CodexThreadItem =
-  | { type: "agentMessage"; id: string; text: string }
-  | { type: "commandExecution"; id: string; command: string; cwd: string; status: string }
-  | { type: "fileChange"; id: string; status: string; changes: Array<{ path: string; diff: string; kind: string }> }
-  | { type: "userMessage"; id: string; content: unknown[] }
-  | { type: string; id: string; [key: string]: unknown };
-
-export interface CodexThreadSummary {
-  id: string;
-  preview: string;
-  cwd: string;
-  source: string;
-  updatedAt: number;
-  createdAt: number;
-  modelProvider: string;
-  path: string | null;
-  name: string | null;
-  status: unknown;
-  turns: CodexTurn[];
-}
-
-export interface CodexRateLimitWindow {
-  usedPercent: number;
-  windowDurationMins?: number;
-  resetsAt?: number;
-}
-
-export interface CodexRateLimitSnapshot {
-  limitId?: string;
-  limitName?: string;
-  planType?: string;
-  primary?: CodexRateLimitWindow;
-  secondary?: CodexRateLimitWindow;
-}
-
-export interface CodexRateLimitsResponse {
-  rateLimits: CodexRateLimitSnapshot;
-  rateLimitsByLimitId?: Record<string, CodexRateLimitSnapshot>;
 }
 
 interface JsonRpcNotification {
@@ -75,7 +32,7 @@ function shouldUseShell(command: string): boolean {
   return process.platform === "win32" && /\.(cmd|bat)$/i.test(command);
 }
 
-export class CodexAppServerClient extends EventEmitter {
+class CodexAppServerClient extends EventEmitter {
   private static readonly REQUEST_TIMEOUT_MS = 15_000;
   private process: ChildProcessWithoutNullStreams | null = null;
   private nextRequestId = 1;
@@ -233,24 +190,6 @@ export class CodexAppServerClient extends EventEmitter {
     );
   }
 
-  async listThreads(cwd: string): Promise<CodexThreadSummary[]> {
-    const result = await this.request<{ data: CodexThreadSummary[] }>("thread/list", {
-      cwd,
-      sortKey: "updated_at",
-      sourceKinds: ["vscode", "cli", "appServer", "exec"],
-      limit: 100,
-    });
-    return result.data ?? [];
-  }
-
-  async readThread(threadId: string, includeTurns = false): Promise<CodexThreadSummary> {
-    const result = await this.request<{ thread: CodexThreadSummary }>("thread/read", {
-      threadId,
-      includeTurns,
-    });
-    return result.thread;
-  }
-
   async startThread(cwd: string): Promise<CodexThreadSummary> {
     const result = await this.request<{ thread: CodexThreadSummary }>("thread/start", {
       cwd,
@@ -278,10 +217,6 @@ export class CodexAppServerClient extends EventEmitter {
 
   async interruptTurn(threadId: string, turnId: string): Promise<void> {
     await this.request("turn/interrupt", { threadId, turnId });
-  }
-
-  async readRateLimits(): Promise<CodexRateLimitsResponse> {
-    return this.request<CodexRateLimitsResponse>("account/rateLimits/read", {});
   }
 }
 
