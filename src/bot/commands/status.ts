@@ -7,6 +7,8 @@ import {
   getAllProjects,
   getChannelAgentType,
   getSession,
+  getWorkspaceProfileForChannel,
+  getChannelAgentOverrideType,
 } from "../../db/database.js";
 import { getAgentProfile } from "../../agents/profiles.js";
 import { assessProjectRegistration } from "../../desktop/registry.js";
@@ -96,6 +98,7 @@ export async function execute(
   for (const project of projects) {
     const session = getSession(project.channel_id);
     const agentType = getChannelAgentType(project.channel_id);
+    const workspaceProfile = getWorkspaceProfileForChannel(project.channel_id);
     const agentProfile = agentType ? getAgentProfile(agentType) : null;
     const assessment = assessProjectRegistration({
       channel_id: project.channel_id,
@@ -104,6 +107,10 @@ export async function execute(
       auto_approve: project.auto_approve,
       created_at: project.created_at,
       agent_type: agentType,
+      channel_override_agent_type: getChannelAgentOverrideType(project.channel_id),
+      workspace_default_agent_type: workspaceProfile?.default_agent_type ?? null,
+      workspace_allowed_agent_types: workspaceProfile?.allowed_agent_types ?? [],
+      effective_agent_type: agentType,
       session_id: session?.session_id ?? null,
       status: session?.status ?? null,
       last_activity: session?.last_activity ?? null,
@@ -114,9 +121,17 @@ export async function execute(
     const assignedMode = agentProfile
       ? `**${agentProfile.label}** (\`${agentProfile.type}\`)`
       : "**Generic**";
+    const workspaceDefaultMode = assessment.workspaceDefaultAgentType
+      ? `\`${assessment.workspaceDefaultAgentType}\``
+      : "Generic";
+    const channelOverrideMode = assessment.channelOverrideAgentType
+      ? `\`${assessment.channelOverrideAgentType}\``
+      : "Inherit workspace default";
     const statusLines = [
       `Project: \`${project.project_path}\``,
-      `Assigned mode: ${assignedMode}`,
+      `Effective mode: ${assignedMode}`,
+      `Workspace default: ${workspaceDefaultMode}`,
+      `Channel override: ${channelOverrideMode}`,
       `Mode fit: **${assessment.modeAlignment.title}**`,
       assessment.modeAlignment.summary,
       `Project readiness: **${assessment.readiness.title}**`,

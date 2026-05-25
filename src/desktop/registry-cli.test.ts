@@ -1,48 +1,77 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const {
+  clearAgentPromptOverride,
   initDatabase,
   clearChannelAgent,
   clearSession,
   deleteCustomAgent,
+  getAllProjects,
+  getAgentPromptOverride,
   getChannelAgent,
+  getChannelAgentOverrideType,
+  getEffectiveChannelAgentType,
+  getWorkspaceProfileForChannel,
   getCustomAgent,
   getProjectsByAgentType,
   listCustomAgents,
   getProject,
   registerProject,
+  removeAgentTypeFromWorkspaceProfiles,
+  getWorkspaceProfile,
+  upsertWorkspaceProfile,
+  upsertAgentPromptOverride,
   upsertCustomAgent,
   upsertChannelAgent,
 } = vi.hoisted(() => ({
+  clearAgentPromptOverride: vi.fn(),
   initDatabase: vi.fn(),
   clearChannelAgent: vi.fn(),
   clearSession: vi.fn(),
   deleteCustomAgent: vi.fn(() => true),
+  getAllProjects: vi.fn(() => []),
+  getAgentPromptOverride: vi.fn(() => undefined),
   getChannelAgent: vi.fn(() => null),
+  getChannelAgentOverrideType: vi.fn(() => null),
+  getEffectiveChannelAgentType: vi.fn(() => null),
+  getWorkspaceProfileForChannel: vi.fn(() => undefined),
+  getWorkspaceProfile: vi.fn(() => undefined),
   getCustomAgent: vi.fn(() => undefined),
   getProjectsByAgentType: vi.fn(() => []),
   listCustomAgents: vi.fn(() => []),
   getProject: vi.fn(() => null),
+  removeAgentTypeFromWorkspaceProfiles: vi.fn(),
   registerProject: vi.fn(),
+  upsertWorkspaceProfile: vi.fn(),
+  upsertAgentPromptOverride: vi.fn(),
   upsertCustomAgent: vi.fn(),
   upsertChannelAgent: vi.fn(),
 }));
 
 vi.mock("../db/database.js", () => ({
+  clearAgentPromptOverride,
   clearChannelAgent,
   clearSession,
   deleteCustomAgent,
-  getAllProjects: vi.fn(() => []),
+  getAllProjects,
+  getAgentPromptOverride,
   getChannelAgent,
+  getChannelAgentOverrideType,
+  getEffectiveChannelAgentType,
+  getWorkspaceProfileForChannel,
+  getWorkspaceProfile,
   getCustomAgent,
   getProject,
   getProjectsByAgentType,
   getSession: vi.fn(() => null),
   initDatabase,
   listCustomAgents,
+  removeAgentTypeFromWorkspaceProfiles,
   registerProject,
   setAutoApprove: vi.fn(),
   unregisterProject: vi.fn(),
+  upsertAgentPromptOverride,
+  upsertWorkspaceProfile,
   upsertCustomAgent,
   upsertChannelAgent,
 }));
@@ -51,13 +80,26 @@ import { runRegistryCli } from "./registry-cli.js";
 
 describe("registry CLI", () => {
   beforeEach(() => {
+    clearAgentPromptOverride.mockReset();
     initDatabase.mockReset();
     clearChannelAgent.mockReset();
     clearSession.mockReset();
     deleteCustomAgent.mockReset();
     deleteCustomAgent.mockReturnValue(true);
+    getAllProjects.mockReset();
+    getAllProjects.mockReturnValue([]);
+    getAgentPromptOverride.mockReset();
+    getAgentPromptOverride.mockReturnValue(undefined);
     getChannelAgent.mockReset();
     getChannelAgent.mockReturnValue(null);
+    getChannelAgentOverrideType.mockReset();
+    getChannelAgentOverrideType.mockReturnValue(null);
+    getEffectiveChannelAgentType.mockReset();
+    getEffectiveChannelAgentType.mockReturnValue(null);
+    getWorkspaceProfileForChannel.mockReset();
+    getWorkspaceProfileForChannel.mockReturnValue(undefined);
+    getWorkspaceProfile.mockReset();
+    getWorkspaceProfile.mockReturnValue(undefined);
     getCustomAgent.mockReset();
     getCustomAgent.mockReturnValue(undefined);
     getProjectsByAgentType.mockReset();
@@ -66,7 +108,10 @@ describe("registry CLI", () => {
     listCustomAgents.mockReturnValue([]);
     getProject.mockReset();
     getProject.mockReturnValue(null);
+    removeAgentTypeFromWorkspaceProfiles.mockReset();
     registerProject.mockReset();
+    upsertAgentPromptOverride.mockReset();
+    upsertWorkspaceProfile.mockReset();
     upsertCustomAgent.mockReset();
     upsertChannelAgent.mockReset();
   });
@@ -170,10 +215,13 @@ describe("registry CLI", () => {
       auto_approve: 0,
       created_at: "2026-05-21 00:00:00",
     });
-    getChannelAgent.mockReturnValue({
-      channel_id: "channel-1",
-      guild_id: "guild-1",
-      agent_type: "used-market-full",
+    getChannelAgentOverrideType.mockReturnValue("used-market-full");
+    getWorkspaceProfile.mockReturnValue({
+      workspace_key: "c:\\projects\\old",
+      project_path: "C:\\Projects\\old",
+      label: "old",
+      default_agent_type: "used-market-full",
+      allowed_agent_types: ["used-market-full"],
       created_at: "2026-05-21 00:00:00",
       updated_at: "2026-05-21 00:00:00",
     });
@@ -197,8 +245,36 @@ describe("registry CLI", () => {
       agentChanged: true,
     });
     expect(registerProject).toHaveBeenCalledWith("channel-1", "C:\\Projects\\new", "guild-1");
-    expect(upsertChannelAgent).toHaveBeenCalledWith("channel-1", "guild-1", "kiwoom");
+    expect(upsertWorkspaceProfile).toHaveBeenCalledWith("C:\\Projects\\new", {
+      defaultAgentType: "kiwoom",
+      allowedAgentTypes: undefined,
+    });
+    expect(clearChannelAgent).toHaveBeenCalledWith("channel-1");
     expect(clearSession).toHaveBeenCalledWith("channel-1");
+  });
+
+  it("stores explicit workspace allowed agents when the dashboard saves them", () => {
+    initDatabase.mockImplementation(() => {});
+
+    const result = runRegistryCli([
+      "connect-workspace",
+      "--channel-id",
+      "channel-1",
+      "--guild-id",
+      "guild-1",
+      "--project-path",
+      "C:\\Projects\\git",
+      "--agent-type",
+      "github-ai-review",
+      "--allowed-agents",
+      "github-ai-review,git-issue-research",
+    ]);
+
+    expect(result).toMatchObject({ ok: true });
+    expect(upsertWorkspaceProfile).toHaveBeenCalledWith("C:\\Projects\\git", {
+      defaultAgentType: "github-ai-review",
+      allowedAgentTypes: ["github-ai-review", "git-issue-research"],
+    });
   });
 
   it("keeps the stored session when the dashboard saves an unchanged workspace binding", () => {
@@ -210,10 +286,13 @@ describe("registry CLI", () => {
       auto_approve: 0,
       created_at: "2026-05-21 00:00:00",
     });
-    getChannelAgent.mockReturnValue({
-      channel_id: "channel-1",
-      guild_id: "guild-1",
-      agent_type: "kiwoom",
+    getChannelAgentOverrideType.mockReturnValue(null);
+    getWorkspaceProfile.mockReturnValue({
+      workspace_key: "c:\\projects\\same",
+      project_path: "C:\\Projects\\same",
+      label: "same",
+      default_agent_type: "kiwoom",
+      allowed_agent_types: ["kiwoom"],
       created_at: "2026-05-21 00:00:00",
       updated_at: "2026-05-21 00:00:00",
     });
@@ -249,10 +328,13 @@ describe("registry CLI", () => {
       auto_approve: 0,
       created_at: "2026-05-21 00:00:00",
     });
-    getChannelAgent.mockReturnValue({
-      channel_id: "channel-1",
-      guild_id: "guild-1",
-      agent_type: "kiwoom",
+    getChannelAgentOverrideType.mockReturnValue("kiwoom");
+    getWorkspaceProfile.mockReturnValue({
+      workspace_key: "c:\\projects\\same",
+      project_path: "C:\\Projects\\same",
+      label: "same",
+      default_agent_type: "kiwoom",
+      allowed_agent_types: ["kiwoom"],
       created_at: "2026-05-21 00:00:00",
       updated_at: "2026-05-21 00:00:00",
     });
@@ -324,6 +406,8 @@ describe("registry CLI", () => {
       "Brand Audit",
       "--description",
       "Review naming, UX copy, and visible product trust cues.",
+      "--prompt",
+      "Act like a brand strategist and keep the answer crisp.",
     ]);
 
     expect(result).toMatchObject({ ok: true });
@@ -331,6 +415,7 @@ describe("registry CLI", () => {
       "brand-audit",
       "Brand Audit",
       "Review naming, UX copy, and visible product trust cues.",
+      "Act like a brand strategist and keep the answer crisp.",
     );
   });
 
@@ -340,10 +425,11 @@ describe("registry CLI", () => {
       type: "brand-audit",
       label: "Brand Audit",
       description: "Review naming, UX copy, and visible product trust cues.",
+      prompt_text: "Act like a brand strategist and keep the answer crisp.",
       created_at: "2026-05-23 00:00:00",
       updated_at: "2026-05-23 00:00:00",
     });
-    getProjectsByAgentType.mockReturnValue([
+    getAllProjects.mockReturnValue([
       {
         channel_id: "channel-1",
         guild_id: "guild-1",
@@ -359,6 +445,12 @@ describe("registry CLI", () => {
         created_at: "2026-05-23 00:00:00",
       },
     ]);
+    getEffectiveChannelAgentType
+      .mockReturnValueOnce("brand-audit")
+      .mockReturnValueOnce("brand-audit");
+    getChannelAgentOverrideType
+      .mockReturnValueOnce("brand-audit")
+      .mockReturnValueOnce(null);
 
     const result = runRegistryCli([
       "delete-custom-agent",
@@ -368,15 +460,34 @@ describe("registry CLI", () => {
 
     expect(result).toMatchObject({ ok: true, clearedChannels: 2 });
     expect(clearChannelAgent).toHaveBeenCalledWith("channel-1");
-    expect(clearChannelAgent).toHaveBeenCalledWith("channel-2");
     expect(clearSession).toHaveBeenCalledWith("channel-1");
     expect(clearSession).toHaveBeenCalledWith("channel-2");
+    expect(removeAgentTypeFromWorkspaceProfiles).toHaveBeenCalledWith("brand-audit");
+    expect(clearAgentPromptOverride).toHaveBeenCalledWith("brand-audit");
     expect(deleteCustomAgent).toHaveBeenCalledWith("brand-audit");
+  });
+
+  it("stores built-in mode prompt overrides through the registry CLI", () => {
+    initDatabase.mockImplementation(() => {});
+
+    const result = runRegistryCli([
+      "upsert-mode-prompt",
+      "--type",
+      "frontend-ui",
+      "--prompt",
+      "Always summarize duplicate buttons and the main tested user flow.",
+    ]);
+
+    expect(result).toMatchObject({ ok: true, agentChanged: true });
+    expect(upsertAgentPromptOverride).toHaveBeenCalledWith(
+      "frontend-ui",
+      "Always summarize duplicate buttons and the main tested user flow.",
+    );
   });
 
   it("clears attached channel state for any supported agent type", () => {
     initDatabase.mockImplementation(() => {});
-    getProjectsByAgentType.mockReturnValue([
+    getAllProjects.mockReturnValue([
       {
         channel_id: "channel-1",
         guild_id: "guild-1",
@@ -385,6 +496,8 @@ describe("registry CLI", () => {
         created_at: "2026-05-23 00:00:00",
       },
     ]);
+    getEffectiveChannelAgentType.mockReturnValueOnce("frontend-ui");
+    getChannelAgentOverrideType.mockReturnValueOnce("frontend-ui");
 
     const result = runRegistryCli([
       "clear-agent-type",

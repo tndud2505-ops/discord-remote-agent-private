@@ -2,8 +2,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const dbMocks = vi.hoisted(() => ({
   getChannelAgent: vi.fn(),
+  getChannelAgentOverrideType: vi.fn(),
+  getChannelAgentType: vi.fn(),
   getProject: vi.fn(),
   getSession: vi.fn(),
+  getWorkspaceProfileForChannel: vi.fn(),
 }));
 
 const registryMocks = vi.hoisted(() => ({
@@ -23,7 +26,22 @@ import { execute } from "./agent.js";
 describe("/agent status", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    dbMocks.getChannelAgentOverrideType.mockReturnValue(null);
+    dbMocks.getChannelAgentType.mockReturnValue(null);
+    dbMocks.getWorkspaceProfileForChannel.mockReturnValue({
+      workspace_key: "c:\\projects\\demo",
+      project_path: "C:\\Projects\\demo",
+      label: "demo",
+      default_agent_type: null,
+      allowed_agent_types: [],
+      created_at: new Date(0).toISOString(),
+      updated_at: new Date(0).toISOString(),
+    });
     registryMocks.assessProjectRegistration.mockReturnValue({
+      workspaceDefaultAgentType: null,
+      channelOverrideAgentType: null,
+      effectiveAgentType: null,
+      availableAgentTypes: [],
       selectedAgentType: null,
       assignedMode: {
         title: "Generic mode",
@@ -78,11 +96,11 @@ describe("/agent status", () => {
 
     const payload = interaction.editReply.mock.calls[0]?.[0];
     const embed = payload.embeds[0];
-    expect(embed.data.description).toContain("Assigned mode: **Generic mode**");
+    expect(embed.data.description).toContain("Effective mode: **Generic mode**");
     expect(embed.data.description).toContain("Generic mode is the safest default for ordinary repos");
     expect(embed.data.description).toContain("Mode fit: **Aligned: generic mode fits this workspace**");
     expect(embed.data.description).toContain("Generic mode is the right default for this workspace today.");
-    expect(embed.data.description).toContain("You can keep using this project without selecting a specialized agent");
+    expect(embed.data.description).toContain("You can keep using this workspace without choosing a specialized mode");
     expect(embed.data.description).toContain("Project readiness: **Generic project: usable with zero custom integration**");
     expect(embed.data.description).toContain("Workspace signals: Signals detected: no specialized runtime files detected");
     expect(embed.data.description).toContain("Best for right now: repo tours, code edits, tests/builds, and ordinary commands. No repo-side runtime contract is required.");
@@ -98,6 +116,17 @@ describe("/agent status", () => {
       created_at: new Date(0).toISOString(),
       updated_at: new Date(0).toISOString(),
     });
+    dbMocks.getChannelAgentOverrideType.mockReturnValue("github-ai-review");
+    dbMocks.getChannelAgentType.mockReturnValue("github-ai-review");
+    dbMocks.getWorkspaceProfileForChannel.mockReturnValue({
+      workspace_key: "c:\\projects\\demo",
+      project_path: "C:\\Projects\\demo",
+      label: "demo",
+      default_agent_type: "github-ai-review",
+      allowed_agent_types: ["github-ai-review", "kiwoom"],
+      created_at: new Date(0).toISOString(),
+      updated_at: new Date(0).toISOString(),
+    });
     dbMocks.getProject.mockReturnValue({
       channel_id: "channel-1",
       project_path: "C:\\Projects\\demo",
@@ -107,6 +136,10 @@ describe("/agent status", () => {
     });
     dbMocks.getSession.mockReturnValue(null);
     registryMocks.assessProjectRegistration.mockReturnValue({
+      workspaceDefaultAgentType: "github-ai-review",
+      channelOverrideAgentType: "github-ai-review",
+      effectiveAgentType: "github-ai-review",
+      availableAgentTypes: ["github-ai-review", "kiwoom"],
       selectedAgentType: "github-ai-review",
       assignedMode: {
         title: "github-ai-review mode selected",
@@ -158,7 +191,7 @@ describe("/agent status", () => {
 
     const payload = interaction.editReply.mock.calls[0]?.[0];
     const embed = payload.embeds[0];
-    expect(embed.data.description).toContain("Assigned mode: **github-ai-review mode selected**");
+    expect(embed.data.description).toContain("Effective mode: **github-ai-review mode selected**");
     expect(embed.data.description).toContain("Workspace signals: Signals detected: Kiwom Auto Trader hints:");
     expect(embed.data.description).toContain("Mode fit: **Mismatch: stronger kiwoom workspace fit detected**");
     expect(embed.data.description).toContain("The channel mode and the strongest workspace signals disagree.");

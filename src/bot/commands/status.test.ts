@@ -2,8 +2,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const dbMocks = vi.hoisted(() => ({
   getAllProjects: vi.fn(),
+  getChannelAgentOverrideType: vi.fn(),
   getChannelAgentType: vi.fn(),
   getSession: vi.fn(),
+  getWorkspaceProfileForChannel: vi.fn(),
 }));
 
 const registryMocks = vi.hoisted(() => ({
@@ -18,6 +20,7 @@ import { execute } from "./status.js";
 describe("/status", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    dbMocks.getChannelAgentOverrideType.mockReturnValue(null);
     dbMocks.getAllProjects.mockReturnValue([
       {
         channel_id: "channel-1",
@@ -39,7 +42,20 @@ describe("/status", () => {
 
   it("shows generic mode and readiness guidance when no specialized agent is selected", async () => {
     dbMocks.getChannelAgentType.mockReturnValue(null);
+    dbMocks.getWorkspaceProfileForChannel.mockReturnValue({
+      workspace_key: "c:\\projects\\demo",
+      project_path: "C:\\Projects\\demo",
+      label: "demo",
+      default_agent_type: null,
+      allowed_agent_types: [],
+      created_at: new Date(0).toISOString(),
+      updated_at: new Date(0).toISOString(),
+    });
     registryMocks.assessProjectRegistration.mockReturnValue({
+      workspaceDefaultAgentType: null,
+      channelOverrideAgentType: null,
+      effectiveAgentType: null,
+      availableAgentTypes: [],
       selectedAgentType: null,
       assignedMode: {
         title: "Generic mode",
@@ -76,7 +92,7 @@ describe("/status", () => {
 
     const payload = interaction.editReply.mock.calls[0]?.[0];
     const embed = payload.embeds[0];
-    expect(embed.data.fields[0].value).toContain("Assigned mode: **Generic**");
+    expect(embed.data.fields[0].value).toContain("Effective mode: **Generic**");
     expect(embed.data.fields[0].value).toContain("Mode fit: **Aligned: generic mode fits this workspace**");
     expect(embed.data.fields[0].value).toContain("No specialized runtime signals were detected. Generic mode is the right default for this workspace today.");
     expect(embed.data.fields[0].value).toContain("Project readiness: **Generic project: usable with zero custom integration**");
@@ -88,7 +104,20 @@ describe("/status", () => {
 
   it("surfaces workspace mismatch warnings before the operator opens the tray", async () => {
     dbMocks.getChannelAgentType.mockReturnValue("github-ai-review");
+    dbMocks.getWorkspaceProfileForChannel.mockReturnValue({
+      workspace_key: "c:\\projects\\demo",
+      project_path: "C:\\Projects\\demo",
+      label: "demo",
+      default_agent_type: "github-ai-review",
+      allowed_agent_types: ["github-ai-review", "kiwoom"],
+      created_at: new Date(0).toISOString(),
+      updated_at: new Date(0).toISOString(),
+    });
     registryMocks.assessProjectRegistration.mockReturnValue({
+      workspaceDefaultAgentType: "github-ai-review",
+      channelOverrideAgentType: "github-ai-review",
+      effectiveAgentType: "github-ai-review",
+      availableAgentTypes: ["github-ai-review", "kiwoom"],
       selectedAgentType: "github-ai-review",
       assignedMode: {
         title: "GitHub AI Review selected",
@@ -133,7 +162,7 @@ describe("/status", () => {
 
     const payload = interaction.editReply.mock.calls[0]?.[0];
     const embed = payload.embeds[0];
-    expect(embed.data.fields[0].value).toContain("Assigned mode: **GitHub AI Review** (`github-ai-review`)");
+    expect(embed.data.fields[0].value).toContain("Effective mode: **GitHub AI Review** (`github-ai-review`)");
     expect(embed.data.fields[0].value).toContain("Mode fit: **Mismatch: stronger kiwoom workspace fit detected**");
     expect(embed.data.fields[0].value).toContain("The channel mode and the strongest workspace signals disagree.");
     expect(embed.data.fields[0].value).toContain("Best for right now: runtime status checks, safe wrapper commands, logs, and result folders through the project-native workflow.");
@@ -155,6 +184,15 @@ describe("/status", () => {
       },
     ]);
     dbMocks.getChannelAgentType.mockReturnValue("github-ai-review");
+    dbMocks.getWorkspaceProfileForChannel.mockReturnValue({
+      workspace_key: "c:\\projects\\long",
+      project_path: `C:\\Projects\\${"deep-folder-".repeat(35)}demo`,
+      label: "demo",
+      default_agent_type: "github-ai-review",
+      allowed_agent_types: ["github-ai-review", "kiwoom"],
+      created_at: new Date(0).toISOString(),
+      updated_at: new Date(0).toISOString(),
+    });
     dbMocks.getSession.mockReturnValue({
       id: "session-long",
       channel_id: "channel-long",
@@ -164,6 +202,10 @@ describe("/status", () => {
       created_at: new Date(0).toISOString(),
     });
     registryMocks.assessProjectRegistration.mockReturnValue({
+      workspaceDefaultAgentType: "github-ai-review",
+      channelOverrideAgentType: "github-ai-review",
+      effectiveAgentType: "github-ai-review",
+      availableAgentTypes: ["github-ai-review", "kiwoom"],
       selectedAgentType: "github-ai-review",
       assignedMode: {
         title: "GitHub AI Review selected",

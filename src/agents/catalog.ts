@@ -1,4 +1,4 @@
-import { getCustomAgent, listCustomAgents } from "../db/database.js";
+import { getAgentPromptOverride, getCustomAgent, listCustomAgents } from "../db/database.js";
 import type { ChannelAgentType } from "../db/types.js";
 
 export const BUILT_IN_AGENT_TYPES = [
@@ -18,21 +18,35 @@ export interface AgentCatalogEntry {
   description: string;
   allowsMessageTasks: boolean;
   promptLines: string[];
+  promptText: string | null;
   entrypointHint: string;
   signalPaths: string[];
   isBuiltIn: boolean;
   autoDetectable: boolean;
 }
 
-function buildCustomPromptLines(type: string, label: string, description: string): string[] {
+function appendPromptOverride(promptLines: string[], promptText: string | null | undefined): string[] {
+  const normalizedPrompt = typeof promptText === "string" ? promptText.trim() : "";
+  if (!normalizedPrompt) {
+    return promptLines;
+  }
+
   return [
+    ...promptLines,
+    "Additional operator-defined mode instructions:",
+    normalizedPrompt,
+  ];
+}
+
+function buildCustomPromptLines(type: string, label: string, description: string, promptText?: string | null): string[] {
+  return appendPromptOverride([
     `You are the ${label} agent for this channel.`,
     `Agent type: ${type}.`,
     `Primary role: ${description}`,
     "Use the registered project folder as the main source of truth for code, docs, scripts, and workflows.",
     "Start with existing project docs and entrypoints before inventing new wrappers or control paths.",
     "When a request is risky, destructive, ambiguous, or product-sensitive, ask for explicit approval through request_user_input before acting.",
-  ];
+  ], promptText);
 }
 
 const BUILT_IN_AGENT_CATALOG: AgentCatalogEntry[] = [
@@ -50,6 +64,7 @@ const BUILT_IN_AGENT_CATALOG: AgentCatalogEntry[] = [
       "Before any action that could affect real capital or live trading behavior, ask the user for explicit approval through request_user_input.",
       "When discussing trades, summarize ticker, side, quantity, price condition, and risk impact clearly.",
     ],
+    promptText: null,
     entrypointHint: "powershell -File scripts\\discord_autotrade_ops.ps1 -Command status",
     signalPaths: [
       "docs/process/DISCORD_REMOTE_AUTOTRADE_RUNBOOK.md",
@@ -72,6 +87,7 @@ const BUILT_IN_AGENT_CATALOG: AgentCatalogEntry[] = [
       "Preserve filenames, prompt versions, and output locations carefully so the user can trace assets.",
       "If browser sign-in, quota use, publishing, or paid actions are required, ask for explicit approval through request_user_input before proceeding.",
     ],
+    promptText: null,
     entrypointHint: "Follow AGENT.md / MASTER_WORKFLOW.md pipeline steps",
     signalPaths: [
       "AGENT.md",
@@ -94,6 +110,7 @@ const BUILT_IN_AGENT_CATALOG: AgentCatalogEntry[] = [
       "State clearly when a recommendation is based on sparse comps or incomplete listings.",
       "Before posting listings, sending messages, or using authenticated marketplace actions, ask for explicit approval through request_user_input.",
     ],
+    promptText: null,
     entrypointHint: "node dist/MCP/logic/index.js search --site <site> --keyword <term>",
     signalPaths: [
       "RESULT_CONTRACT.md",
@@ -116,6 +133,7 @@ const BUILT_IN_AGENT_CATALOG: AgentCatalogEntry[] = [
       "Do not claim you installed or tested a repository unless the user explicitly asks you to inspect it and you actually verify it.",
       "If candidate data is sparse, say so briefly and keep the recommendation cautious.",
     ],
+    promptText: null,
     entrypointHint: "node dist/index.js daily --limit 5 --repeat-days 30 --json",
     signalPaths: [
       "README.md",
@@ -138,6 +156,7 @@ const BUILT_IN_AGENT_CATALOG: AgentCatalogEntry[] = [
       "Do not reintroduce Claude SDK dependencies or Claude-specific control paths.",
       "When modifying the tray dashboard or Windows starter, verify the C# tray compile, relevant Vitest tests, and the win-start.bat running/UI-only path when practical.",
     ],
+    promptText: null,
     entrypointHint: "npm test && win-start.bat --status",
     signalPaths: [
       "src/bot/client.ts",
@@ -164,6 +183,7 @@ const BUILT_IN_AGENT_CATALOG: AgentCatalogEntry[] = [
       "If those skills are unavailable in the current session, still follow the same workflow manually instead of skipping the review.",
       "When changing a dashboard, describe the user flow tested rather than only listing code changes.",
     ],
+    promptText: null,
     entrypointHint: "Use the project's dev server, browser checks, and screenshots for UI changes",
     signalPaths: [
       "src/App.tsx",
@@ -176,12 +196,14 @@ const BUILT_IN_AGENT_CATALOG: AgentCatalogEntry[] = [
 ];
 
 function buildCustomAgentEntry(type: string, label: string, description: string): AgentCatalogEntry {
+  const promptOverride = getAgentPromptOverride(type)?.prompt_text ?? null;
   return {
     type,
     label,
     description,
     allowsMessageTasks: true,
-    promptLines: buildCustomPromptLines(type, label, description),
+    promptLines: buildCustomPromptLines(type, label, description, promptOverride),
+    promptText: promptOverride,
     entrypointHint: description,
     signalPaths: [],
     isBuiltIn: false,
@@ -207,7 +229,12 @@ export function listAssignableAgentTypes(): ChannelAgentType[] {
 export function getAgentCatalogEntry(agentType: ChannelAgentType): AgentCatalogEntry | null {
   const builtIn = BUILT_IN_AGENT_CATALOG.find((agent) => agent.type === agentType);
   if (builtIn) {
-    return builtIn;
+    const promptOverride = getAgentPromptOverride(agentType)?.prompt_text ?? null;
+    return {
+      ...builtIn,
+      promptLines: appendPromptOverride(builtIn.promptLines, promptOverride),
+      promptText: promptOverride,
+    };
   }
 
   const custom = readCustomAgent(agentType);

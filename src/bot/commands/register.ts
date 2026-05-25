@@ -6,7 +6,13 @@ import {
 } from "discord.js";
 import fs from "node:fs";
 import path from "node:path";
-import { registerProject, getProject } from "../../db/database.js";
+import {
+  getChannelAgentOverrideType,
+  getEffectiveChannelAgentType,
+  getProject,
+  getWorkspaceProfile,
+  registerProject,
+} from "../../db/database.js";
 import { assessProjectRegistration } from "../../desktop/registry.js";
 import { validateProjectPath } from "../../security/guard.js";
 import { getConfig } from "../../utils/config.js";
@@ -81,13 +87,18 @@ export async function execute(
   }
 
   registerProject(channelId, projectPath, guildId);
+  const workspaceProfile = getWorkspaceProfile(projectPath);
   const assessment = assessProjectRegistration({
     channel_id: channelId,
     guild_id: guildId,
     project_path: projectPath,
     auto_approve: 0,
     created_at: new Date().toISOString(),
-    agent_type: null,
+    agent_type: getEffectiveChannelAgentType(channelId),
+    channel_override_agent_type: getChannelAgentOverrideType(channelId),
+    workspace_default_agent_type: workspaceProfile?.default_agent_type ?? null,
+    workspace_allowed_agent_types: workspaceProfile?.allowed_agent_types ?? [],
+    effective_agent_type: getEffectiveChannelAgentType(channelId),
     session_id: null,
     status: "idle",
     last_activity: null,

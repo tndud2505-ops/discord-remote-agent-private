@@ -186,13 +186,12 @@ exit /b 0
 
 :build_tray_if_needed
 set "NEED_TRAY_BUILD=0"
-if not exist "%TRAY_LEGACY_EXE%" (
+if not exist "%TRAY_EXE%" (
     set "NEED_TRAY_BUILD=1"
 ) else (
-    for /f %%a in ('powershell -NoProfile -Command "if ((Get-Item '%TRAY_SRC%').LastWriteTime -gt (Get-Item '%TRAY_LEGACY_EXE%').LastWriteTime) { '1' } else { '0' }"') do set "NEED_TRAY_BUILD=%%a"
+    for /f %%a in ('powershell -NoProfile -Command "if ((Get-Item '%TRAY_SRC%').LastWriteTime -gt (Get-Item '%TRAY_EXE%').LastWriteTime) { '1' } else { '0' }"') do set "NEED_TRAY_BUILD=%%a"
 )
 if not "!NEED_TRAY_BUILD!"=="1" (
-    if not exist "%TRAY_EXE%" copy /y "%TRAY_LEGACY_EXE%" "%TRAY_EXE%" >nul 2>&1
     exit /b 0
 )
 if not exist "%TRAY_SRC%" exit /b 0
@@ -207,9 +206,9 @@ if not defined CSC if exist "%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe
 if not defined CSC exit /b 0
 
 for %%d in ("%CSC%") do set "CSC_DIR=%%~dpd"
-"%CSC%" /nologo /target:winexe /out:"%TRAY_LEGACY_EXE%" /reference:"%CSC_DIR%System.Windows.Forms.dll" /reference:"%CSC_DIR%System.Drawing.dll" /reference:"%CSC_DIR%System.Web.Extensions.dll" "%TRAY_SRC%"
+"%CSC%" /nologo /target:winexe /out:"%TRAY_EXE%" /reference:"%CSC_DIR%System.Windows.Forms.dll" /reference:"%CSC_DIR%System.Drawing.dll" /reference:"%CSC_DIR%System.Web.Extensions.dll" "%TRAY_SRC%"
 if errorlevel 1 exit /b %errorlevel%
-copy /y "%TRAY_LEGACY_EXE%" "%TRAY_EXE%" >nul 2>&1
+copy /y "%TRAY_EXE%" "%TRAY_LEGACY_EXE%" >nul 2>&1
 exit /b 0
 
 :show_tray
@@ -218,7 +217,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
     "$fallback = '%TRAY_FALLBACK_EXE%';" ^
     "$legacy = '%TRAY_LEGACY_EXE%';" ^
     "$started = $false;" ^
-    "$candidates = @($legacy, $primary, $fallback) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique;" ^
+    "$candidates = @($primary, $legacy, $fallback) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique;" ^
     "foreach ($candidate in $candidates) {" ^
     "  try {" ^
     "    $p = Start-Process -FilePath $candidate -ArgumentList '--show' -PassThru -ErrorAction Stop;" ^

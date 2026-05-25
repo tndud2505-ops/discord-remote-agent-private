@@ -30,6 +30,24 @@ export interface CustomAgent {
   type: ChannelAgentType;
   label: string;
   description: string;
+  prompt_text: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AgentPromptOverride {
+  type: ChannelAgentType;
+  prompt_text: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WorkspaceProfile {
+  workspace_key: string;
+  project_path: string;
+  label: string;
+  default_agent_type: ChannelAgentType | null;
+  allowed_agent_types: ChannelAgentType[];
   created_at: string;
   updated_at: string;
 }

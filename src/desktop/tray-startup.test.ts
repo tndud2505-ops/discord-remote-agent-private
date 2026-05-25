@@ -40,10 +40,10 @@ describe("Windows tray startup supervision", () => {
   });
 
   it("lets the tray dashboard connect a Discord channel to a folder and agent mode", () => {
-    expect(traySource).toContain("Connect Workspace");
-    expect(traySource).toContain("Discord Channel ID");
-    expect(traySource).toContain("Project Folder");
-    expect(traySource).toContain("Save Connection");
+    expect(traySource).toContain("Link Channel");
+    expect(traySource).toContain("Channel ID");
+    expect(traySource).toContain("Workspace Folder");
+    expect(traySource).toContain("Save Channel Link");
     expect(traySource).toContain("connect-workspace");
     expect(traySource).toContain("--fresh-session");
   });
@@ -52,7 +52,7 @@ describe("Windows tray startup supervision", () => {
     expect(traySource).toContain("activeControlPanelTab");
     expect(traySource).toContain("AddMinimalControlPanelTabs");
     expect(traySource).toContain("Connect");
-    expect(traySource).toContain("Agents");
+    expect(traySource).toContain("Modes");
   });
 
   it("opens to the connect flow by default", () => {
@@ -75,18 +75,20 @@ describe("Windows tray startup supervision", () => {
 
   it("keeps the simplified dashboard practical for connection edits", () => {
     expect(traySource).toContain("RegistrationChoice");
-    expect(traySource).toContain("Existing Channel");
+    expect(traySource).toContain("Registered Channel");
     expect(traySource).toContain("SelectModeChoice");
     expect(traySource).toContain("AddMinimalWorkspaceConnectPanel");
     expect(traySource).toContain("Reset Next Session");
-    expect(traySource).toContain("Save Connection");
+    expect(traySource).toContain("Save Channel Link");
+    expect(traySource).toContain("Allowed Modes");
+    expect(traySource).toContain("--allowed-agents");
   });
 
   it("lets operators add custom agents from the tray dashboard", () => {
     expect(traySource).toContain("upsert-custom-agent");
-    expect(traySource).toContain("Add Custom Agent");
-    expect(traySource).toContain("Agent Type (ID)");
-    expect(traySource).toContain("Agent Description");
+    expect(traySource).toContain("Add Mode Preset");
+    expect(traySource).toContain("Mode ID");
+    expect(traySource).toContain("Mode Description");
   });
 
   it("keeps settings focused on required runtime fields and simple toggles", () => {
@@ -102,7 +104,7 @@ describe("Windows tray startup supervision", () => {
     expect(traySource).toContain("delete-custom-agent");
     expect(traySource).toContain("clear-agent-type");
     expect(traySource).toContain(".tray-hidden-agents");
-    expect(traySource).toContain("Delete Agent");
+    expect(traySource).toContain("Delete Mode");
   });
 
   it("lets the bot process own the lock file instead of writing a placeholder lock", () => {
@@ -133,15 +135,15 @@ describe("Windows tray startup supervision", () => {
     expect(winStartSource).toContain("CodexBotTray.build.exe");
     expect(winStartSource).toContain("CodexBotTray.legacy.exe");
     expect(winStartSource).toContain("CodexBotTray.exe");
-    expect(winStartSource).toContain("$candidates = @($legacy, $primary, $fallback)");
+    expect(winStartSource).toContain("$candidates = @($primary, $legacy, $fallback)");
     expect(winStartSource).toContain("Start-Process -FilePath $candidate");
   });
 
-  it("rebuilds the runnable CodexBotTray.exe from source before syncing the build artifact", () => {
-    expect(winStartSource).toContain("if not exist \"%TRAY_LEGACY_EXE%\"");
-    expect(winStartSource).toContain("Get-Item '%TRAY_LEGACY_EXE%'");
-    expect(winStartSource).toContain("/out:\"%TRAY_LEGACY_EXE%\"");
-    expect(winStartSource).toContain("copy /y \"%TRAY_LEGACY_EXE%\" \"%TRAY_EXE%\"");
+  it("rebuilds the primary tray build artifact from source before syncing the legacy executable", () => {
+    expect(winStartSource).toContain("if not exist \"%TRAY_EXE%\"");
+    expect(winStartSource).toContain("Get-Item '%TRAY_EXE%'");
+    expect(winStartSource).toContain("/out:\"%TRAY_EXE%\"");
+    expect(winStartSource).toContain("copy /y \"%TRAY_EXE%\" \"%TRAY_LEGACY_EXE%\"");
   });
 
   it("opens the tray UI without stopping or restarting an already running bot", () => {

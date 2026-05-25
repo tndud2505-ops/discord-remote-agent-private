@@ -2,10 +2,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const dbMocks = vi.hoisted(() => ({
   clearChannelAgent: vi.fn(),
+  getAgentPromptOverride: vi.fn(() => undefined),
   getChannelAgent: vi.fn(),
+  getChannelAgentOverrideType: vi.fn(),
+  getChannelAgentType: vi.fn(),
   getCustomAgent: vi.fn(),
   getProject: vi.fn(),
   getSession: vi.fn(),
+  getWorkspaceProfileForChannel: vi.fn(),
   listCustomAgents: vi.fn(() => []),
   upsertChannelAgent: vi.fn(),
   upsertSession: vi.fn(),
@@ -68,14 +72,27 @@ describe("/agent set", () => {
     vi.clearAllMocks();
     dbMocks.getCustomAgent.mockReset();
     dbMocks.getCustomAgent.mockReturnValue(undefined);
+    dbMocks.getAgentPromptOverride.mockReset();
+    dbMocks.getAgentPromptOverride.mockReturnValue(undefined);
     dbMocks.listCustomAgents.mockReset();
     dbMocks.listCustomAgents.mockReturnValue([]);
+    dbMocks.getChannelAgentOverrideType.mockReset();
+    dbMocks.getChannelAgentType.mockReset();
     dbMocks.getProject.mockReturnValue({
       channel_id: "channel-1",
       project_path: "C:\\DeVelop\\KIWOM",
       guild_id: "guild-1",
       auto_approve: 0,
       created_at: new Date(0).toISOString(),
+    });
+    dbMocks.getWorkspaceProfileForChannel.mockReturnValue({
+      workspace_key: "c:\\develop\\kiwom",
+      project_path: "C:\\DeVelop\\KIWOM",
+      label: "KIWOM",
+      default_agent_type: "kiwoom",
+      allowed_agent_types: ["kiwoom"],
+      created_at: new Date(0).toISOString(),
+      updated_at: new Date(0).toISOString(),
     });
     dbMocks.getSession.mockReturnValue({
       id: "session-row-1",
@@ -92,7 +109,12 @@ describe("/agent set", () => {
       created_at: new Date(0).toISOString(),
       updated_at: new Date(0).toISOString(),
     });
+    dbMocks.getChannelAgentType.mockReturnValue("kiwoom");
     registryMocks.assessProjectRegistration.mockReturnValue({
+      workspaceDefaultAgentType: "kiwoom",
+      channelOverrideAgentType: "kiwoom",
+      effectiveAgentType: "kiwoom",
+      availableAgentTypes: ["kiwoom"],
       selectedAgentType: "kiwoom",
       assignedMode: {
         title: "kiwoom mode selected",
@@ -129,6 +151,7 @@ describe("/agent set", () => {
       created_at: new Date(0).toISOString(),
       updated_at: new Date(0).toISOString(),
     });
+    dbMocks.getChannelAgentOverrideType.mockReturnValue("kiwoom");
 
     await execute(createInteraction("kiwoom"));
 
@@ -143,6 +166,8 @@ describe("/agent set", () => {
       created_at: new Date(0).toISOString(),
       updated_at: new Date(0).toISOString(),
     });
+    dbMocks.getChannelAgentOverrideType.mockReturnValue("used-market-full");
+    dbMocks.getChannelAgentType.mockReturnValue("used-market-full");
 
     await execute(createInteraction("kiwoom"));
 
@@ -157,7 +182,13 @@ describe("/agent set", () => {
       created_at: new Date(0).toISOString(),
       updated_at: new Date(0).toISOString(),
     });
+    dbMocks.getChannelAgentOverrideType.mockReturnValue("used-market-full");
+    dbMocks.getChannelAgentType.mockReturnValue("used-market-full");
     registryMocks.assessProjectRegistration.mockReturnValue({
+      workspaceDefaultAgentType: "kiwoom",
+      channelOverrideAgentType: "github-ai-review",
+      effectiveAgentType: "github-ai-review",
+      availableAgentTypes: ["kiwoom", "github-ai-review"],
       selectedAgentType: "github-ai-review",
       assignedMode: {
         title: "github-ai-review mode selected",
@@ -203,7 +234,7 @@ describe("/agent set", () => {
     const payload = interaction.editReply.mock.calls[0]?.[0];
     const embed = payload.embeds[0];
     expect(embed.data.description).toContain("Mode fit: **Mismatch: stronger kiwoom workspace fit detected**");
-    expect(embed.data.description).toContain("Assigned mode: **github-ai-review mode selected**");
+    expect(embed.data.description).toContain("Effective mode: **github-ai-review mode selected**");
     expect(embed.data.description).toContain("Workspace signals: Signals detected: Kiwom Auto Trader hints:");
     expect(embed.data.description).toContain("The channel mode and the strongest workspace signals disagree.");
     expect(embed.data.description).toContain("Workspace warning:");
@@ -219,14 +250,27 @@ describe("/agent clear", () => {
     vi.clearAllMocks();
     dbMocks.getCustomAgent.mockReset();
     dbMocks.getCustomAgent.mockReturnValue(undefined);
+    dbMocks.getAgentPromptOverride.mockReset();
+    dbMocks.getAgentPromptOverride.mockReturnValue(undefined);
     dbMocks.listCustomAgents.mockReset();
     dbMocks.listCustomAgents.mockReturnValue([]);
+    dbMocks.getChannelAgentOverrideType.mockReset();
+    dbMocks.getChannelAgentType.mockReset();
     dbMocks.getProject.mockReturnValue({
       channel_id: "channel-1",
       project_path: "C:\\DeVelop\\KIWOM",
       guild_id: "guild-1",
       auto_approve: 0,
       created_at: new Date(0).toISOString(),
+    });
+    dbMocks.getWorkspaceProfileForChannel.mockReturnValue({
+      workspace_key: "c:\\develop\\kiwom",
+      project_path: "C:\\DeVelop\\KIWOM",
+      label: "KIWOM",
+      default_agent_type: "kiwoom",
+      allowed_agent_types: ["kiwoom", "github-ai-review"],
+      created_at: new Date(0).toISOString(),
+      updated_at: new Date(0).toISOString(),
     });
     dbMocks.getSession.mockReturnValue({
       id: "session-row-1",
@@ -242,34 +286,40 @@ describe("/agent clear", () => {
     dbMocks.getChannelAgent.mockReturnValue({
       channel_id: "channel-1",
       guild_id: "guild-1",
-      agent_type: "kiwoom",
+      agent_type: "github-ai-review",
       created_at: new Date(0).toISOString(),
       updated_at: new Date(0).toISOString(),
     });
+    dbMocks.getChannelAgentOverrideType.mockReturnValue("github-ai-review");
+    dbMocks.getChannelAgentType.mockReturnValue("github-ai-review");
     registryMocks.assessProjectRegistration.mockReturnValue({
-      selectedAgentType: null,
+      workspaceDefaultAgentType: "kiwoom",
+      channelOverrideAgentType: null,
+      effectiveAgentType: "kiwoom",
+      availableAgentTypes: ["kiwoom", "github-ai-review"],
+      selectedAgentType: "kiwoom",
       assignedMode: {
-        title: "Generic mode",
-        summary: "Generic mode is the safest default for ordinary repos with no specialized runtime contract.",
+        title: "Workspace default mode",
+        summary: "This channel now inherits the workspace default mode.",
       },
       modeAlignment: {
         state: "aligned",
-        title: "Aligned: generic mode fits this workspace",
-        summary: "Generic mode is the right default for this workspace today.",
+        title: "Aligned: kiwoom mode fits this workspace",
+        summary: "The workspace default already matches the strongest runtime signals.",
       },
       readiness: {
-        level: "generic",
-        title: "Generic project: usable with zero custom integration",
-        summary: "Generic summary",
-        signalsSummary: "Signals detected: no specialized runtime files detected; no README.md detected; no stable package scripts detected.",
-        nextSteps: ["Send a normal message."],
+        level: "native-control-plane",
+        title: "Project-native control plane detected",
+        summary: "Workspace default summary",
+        signalsSummary: "Signals detected: Kiwom Auto Trader hints: docs/process/DISCORD_REMOTE_AUTOTRADE_RUNBOOK.md.",
+        nextSteps: ["Use the runtime root first."],
       },
       warnings: [],
       bestMatch: null,
       recommendedAction: null,
-      nextAction: "Keep Generic mode and start using the project immediately from Discord.",
-      starterPrompt: "analyze this project and tell me the main entrypoints",
-      starterPromptReason: "This is a safe first message for a normal repo with no custom runtime.",
+      nextAction: "Keep using the workspace default mode for this channel.",
+      starterPrompt: "check the runtime status and summarize what this workspace controls",
+      starterPromptReason: "The workspace already has a default runtime.",
     });
 
     const interaction = createClearInteraction();
@@ -280,11 +330,11 @@ describe("/agent clear", () => {
 
     const payload = interaction.editReply.mock.calls[0]?.[0];
     const embed = payload.embeds[0];
-    expect(embed.data.title).toBe("Agent Role Cleared");
-    expect(embed.data.description).toContain("Assigned mode: **Generic mode**");
-    expect(embed.data.description).toContain("Workspace signals: Signals detected: no specialized runtime files detected");
-    expect(embed.data.description).toContain("Next task will start from a fresh Codex session in generic mode.");
-    expect(embed.data.description).toContain("First Discord message to try: `analyze this project and tell me the main entrypoints`");
+    expect(embed.data.title).toBe("Channel Override Cleared");
+    expect(embed.data.description).toContain("Effective mode: **Workspace default mode**");
+    expect(embed.data.description).toContain("Workspace signals: Signals detected: Kiwom Auto Trader hints:");
+    expect(embed.data.description).toContain("Next task will start from a fresh Codex session using the workspace default mode.");
+    expect(embed.data.description).toContain("First Discord message to try: `check the runtime status and summarize what this workspace controls`");
   });
 });
 
@@ -293,8 +343,70 @@ describe("/agent list", () => {
     vi.clearAllMocks();
     dbMocks.getCustomAgent.mockReset();
     dbMocks.getCustomAgent.mockReturnValue(undefined);
+    dbMocks.getAgentPromptOverride.mockReset();
+    dbMocks.getAgentPromptOverride.mockReturnValue(undefined);
     dbMocks.listCustomAgents.mockReset();
-    dbMocks.listCustomAgents.mockReturnValue([]);
+    dbMocks.listCustomAgents.mockReturnValue([
+      {
+        type: "git-issue-research",
+        label: "Git Issue Research",
+        description: "Trace issue context, commits, and related discussion.",
+        created_at: new Date(0).toISOString(),
+        updated_at: new Date(0).toISOString(),
+      },
+      {
+        type: "stock-trading",
+        label: "Stock Trading",
+        description: "Broker integration and trading dashboard workflow.",
+        created_at: new Date(0).toISOString(),
+        updated_at: new Date(0).toISOString(),
+      },
+    ]);
+    dbMocks.getProject.mockReturnValue({
+      channel_id: "channel-1",
+      project_path: "C:\\Projects\\git",
+      guild_id: "guild-1",
+      auto_approve: 0,
+      created_at: new Date(0).toISOString(),
+    });
+    dbMocks.getChannelAgentOverrideType.mockReturnValue(null);
+    dbMocks.getChannelAgentType.mockReturnValue("github-ai-review");
+    dbMocks.getWorkspaceProfileForChannel.mockReturnValue({
+      workspace_key: "c:\\projects\\git",
+      project_path: "C:\\Projects\\git",
+      label: "git",
+      default_agent_type: "github-ai-review",
+      allowed_agent_types: ["github-ai-review", "git-issue-research"],
+      created_at: new Date(0).toISOString(),
+      updated_at: new Date(0).toISOString(),
+    });
+    registryMocks.assessProjectRegistration.mockReturnValue({
+      workspaceDefaultAgentType: "github-ai-review",
+      channelOverrideAgentType: null,
+      effectiveAgentType: "github-ai-review",
+      availableAgentTypes: ["github-ai-review", "git-issue-research"],
+      selectedAgentType: "github-ai-review",
+      assignedMode: {
+        title: "Workspace default mode",
+        summary: "This channel inherits the workspace default mode.",
+      },
+      modeAlignment: {
+        state: "aligned",
+        title: "Aligned: github-ai-review fits this workspace",
+        summary: "Workspace and current mode agree.",
+      },
+      readiness: {
+        level: "guided",
+        title: "Light project guidance detected",
+        summary: "Guided",
+        signalsSummary: "Signals detected: README.md detected.",
+        nextSteps: ["Use the default mode."],
+      },
+      warnings: [],
+      bestMatch: null,
+      recommendedAction: null,
+      nextAction: "Keep using the workspace default mode.",
+    });
   });
 
   it("uses autocomplete instead of a hardcoded slash-choice list for agent types", () => {
@@ -308,16 +420,18 @@ describe("/agent list", () => {
     expect(typeOption && "choices" in typeOption ? typeOption.choices ?? [] : []).toEqual([]);
   });
 
-  it("describes generic mode as the default and specialized roles as opt-in", async () => {
+  it("filters the visible agent list down to the current workspace allowance", async () => {
     const interaction = createListInteraction();
     await execute(interaction);
 
     const payload = interaction.editReply.mock.calls[0]?.[0];
     const embed = payload.embeds[0];
-    expect(embed.data.title).toBe("Available Channel Modes");
-    expect(embed.data.description).toContain("`generic`  **Default for normal repos**");
-    expect(embed.data.description).toContain("No custom integration is required.");
-    expect(embed.data.description).toContain("Choose a specialized mode only when the workspace clearly has its own runtime contract");
-    expect(embed.data.description).toContain("If you are unsure, stay generic");
+    expect(embed.data.title).toBe("Available Modes For This Workspace");
+    expect(embed.data.description).toContain("Only the specialized modes allowed for this workspace are shown below.");
+    expect(embed.data.description).toContain("`github-ai-review`  **GitHub AI Review**");
+    expect(embed.data.description).toContain("`git-issue-research`  **Git Issue Research**");
+    expect(embed.data.description).not.toContain("`stock-trading`");
+    expect(embed.data.description).not.toContain("`kiwoom`");
+    expect(embed.data.description).not.toContain("`generic`");
   });
 });

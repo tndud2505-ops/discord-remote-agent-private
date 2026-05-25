@@ -16,7 +16,9 @@ import {
   clearChannelAgent,
   deleteCustomAgent,
   getChannelAgent,
+  getChannelAgentOverrideType,
   getChannelAgentType,
+  getEffectiveChannelAgentType,
   getCustomAgent,
   listCustomAgents,
   initDatabase,
@@ -24,9 +26,12 @@ import {
   unregisterProject,
   getProject,
   getAllProjects,
+  getWorkspaceProfile,
+  getWorkspaceProfileForChannel,
   setAutoApprove,
   upsertChannelAgent,
   upsertCustomAgent,
+  upsertWorkspaceProfile,
   upsertSession,
   getSession,
   updateSessionStatus,
@@ -47,6 +52,7 @@ describe("database", () => {
       expect(project!.project_path).toBe("/path/to/project");
       expect(project!.guild_id).toBe("guild1");
       expect(project!.auto_approve).toBe(0);
+      expect(getWorkspaceProfile("/path/to/project")).toBeDefined();
     });
 
     it("registerProject with same channelId replaces existing", () => {
@@ -116,6 +122,64 @@ describe("database", () => {
     });
   });
 
+  describe("workspace profiles", () => {
+    it("stores workspace default agent and allowed agents for a project path", () => {
+      registerProject("ch1", "/work/git-review", "guild1");
+
+      upsertWorkspaceProfile("/work/git-review", {
+        defaultAgentType: "github-ai-review",
+        allowedAgentTypes: ["github-ai-review", "git-issue-research"],
+      });
+
+      expect(getWorkspaceProfile("/work/git-review")).toMatchObject({
+        project_path: "/work/git-review",
+        default_agent_type: "github-ai-review",
+        allowed_agent_types: ["github-ai-review", "git-issue-research"],
+      });
+      expect(getWorkspaceProfileForChannel("ch1")).toMatchObject({
+        default_agent_type: "github-ai-review",
+        allowed_agent_types: ["github-ai-review", "git-issue-research"],
+      });
+    });
+
+    it("uses the workspace default agent when a channel has no override", () => {
+      registerProject("ch1", "/work/frontend", "guild1");
+      upsertWorkspaceProfile("/work/frontend", {
+        defaultAgentType: "frontend-ui",
+        allowedAgentTypes: ["frontend-ui"],
+      });
+
+      expect(getChannelAgentOverrideType("ch1")).toBeNull();
+      expect(getEffectiveChannelAgentType("ch1")).toBe("frontend-ui");
+      expect(getChannelAgentType("ch1")).toBe("frontend-ui");
+    });
+
+    it("lets a channel override the workspace default agent", () => {
+      registerProject("ch1", "/work/frontend", "guild1");
+      upsertWorkspaceProfile("/work/frontend", {
+        defaultAgentType: "frontend-ui",
+        allowedAgentTypes: ["frontend-ui", "discord-controller"],
+      });
+      upsertChannelAgent("ch1", "guild1", "discord-controller");
+
+      expect(getChannelAgentOverrideType("ch1")).toBe("discord-controller");
+      expect(getEffectiveChannelAgentType("ch1")).toBe("discord-controller");
+    });
+
+    it("treats a generic channel override as stronger than the workspace default", () => {
+      registerProject("ch1", "/work/trading", "guild1");
+      upsertWorkspaceProfile("/work/trading", {
+        defaultAgentType: "kiwoom",
+        allowedAgentTypes: ["kiwoom", "github-ai-review"],
+      });
+      upsertChannelAgent("ch1", "guild1", "generic");
+
+      expect(getChannelAgentOverrideType("ch1")).toBe("generic");
+      expect(getEffectiveChannelAgentType("ch1")).toBeNull();
+      expect(getChannelAgentType("ch1")).toBeNull();
+    });
+  });
+
   describe("channel agent CRUD", () => {
     it("upsertChannelAgent + getChannelAgent", () => {
       upsertChannelAgent("ch1", "guild1", "kiwoom");
@@ -127,6 +191,7 @@ describe("database", () => {
     it("upsertChannelAgent replaces existing type", () => {
       upsertChannelAgent("ch1", "guild1", "image-to-video");
       upsertChannelAgent("ch1", "guild1", "github-ai-review");
+      expect(getChannelAgentOverrideType("ch1")).toBe("github-ai-review");
       expect(getChannelAgentType("ch1")).toBe("github-ai-review");
     });
 
@@ -142,13 +207,14 @@ describe("database", () => {
 
   describe("custom agent CRUD", () => {
     it("upsertCustomAgent stores and returns a custom agent definition", () => {
-      upsertCustomAgent("brand-audit", "Brand Audit", "Review naming, UX copy, and visible product trust cues.");
+      upsertCustomAgent("brand-audit", "Brand Audit", "Review naming, UX copy, and visible product trust cues.", "Reply as a brand reviewer.");
 
       const agent = getCustomAgent("brand-audit");
       expect(agent).toBeDefined();
       expect(agent!.type).toBe("brand-audit");
       expect(agent!.label).toBe("Brand Audit");
       expect(agent!.description).toContain("UX copy");
+      expect(agent!.prompt_text).toBe("Reply as a brand reviewer.");
     });
 
     it("listCustomAgents returns custom agents in label order", () => {
@@ -171,6 +237,13 @@ describe("database", () => {
 
     it("deleteCustomAgent returns false when the custom agent does not exist", () => {
       expect(deleteCustomAgent("missing-agent")).toBe(false);
+    });
+
+    it("updates custom agent prompt text when the same type is saved again", () => {
+      upsertCustomAgent("brand-audit", "Brand Audit", "Review naming, UX copy, and visible product trust cues.", "First prompt");
+      upsertCustomAgent("brand-audit", "Brand Audit", "Review naming, UX copy, and visible product trust cues.", "Second prompt");
+
+      expect(getCustomAgent("brand-audit")!.prompt_text).toBe("Second prompt");
     });
   });
 

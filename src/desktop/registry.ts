@@ -10,6 +10,10 @@ export interface DesktopRegistryRow {
   auto_approve: number;
   created_at: string;
   agent_type: ChannelAgentType | null;
+  channel_override_agent_type: ChannelAgentType | null;
+  workspace_default_agent_type: ChannelAgentType | null;
+  workspace_allowed_agent_types: ChannelAgentType[];
+  effective_agent_type: ChannelAgentType | null;
   session_id: string | null;
   status: SessionStatus | null;
   last_activity: string | null;
@@ -19,6 +23,7 @@ export interface SupportedAgentSpec {
   type: ChannelAgentType;
   label: string;
   description: string;
+  promptText: string | null;
   entrypointHint: string;
   signalPaths: string[];
   isBuiltIn: boolean;
@@ -39,6 +44,10 @@ export interface RegistrationAssessment {
   channelId: string;
   guildId: string;
   projectPath: string;
+  workspaceDefaultAgentType: ChannelAgentType | null;
+  channelOverrideAgentType: ChannelAgentType | null;
+  effectiveAgentType: ChannelAgentType | null;
+  availableAgentTypes: ChannelAgentType[];
   selectedAgentType: ChannelAgentType | null;
   assignedMode: RegistrationDisplaySummary;
   selectedAgent: AgentSignalAssessment;
@@ -101,6 +110,7 @@ function getSupportedAgentSpecs(): SupportedAgentSpec[] {
     type: agent.type,
     label: agent.label,
     description: agent.description,
+    promptText: agent.promptText,
     entrypointHint: agent.entrypointHint,
     signalPaths: agent.signalPaths,
     isBuiltIn: agent.isBuiltIn,
@@ -112,6 +122,7 @@ export const SUPPORTED_AGENT_SPECS: SupportedAgentSpec[] = listBuiltInAgentCatal
   type: agent.type,
   label: agent.label,
   description: agent.description,
+  promptText: agent.promptText,
   entrypointHint: agent.entrypointHint,
   signalPaths: agent.signalPaths,
   isBuiltIn: agent.isBuiltIn,
@@ -258,6 +269,19 @@ function findSpec(agentType: ChannelAgentType | null): SupportedAgentSpec | null
   return getSupportedAgentSpecs().find((spec) => spec.type === agentType) ?? null;
 }
 
+function uniqueAgentTypes(values: Array<ChannelAgentType | null | undefined>): ChannelAgentType[] {
+  const seen = new Set<string>();
+  const result: ChannelAgentType[] = [];
+  for (const value of values) {
+    if (!value || value === "generic" || seen.has(value)) {
+      continue;
+    }
+    seen.add(value);
+    result.push(value);
+  }
+  return result;
+}
+
 function hasStrongRuntimeSignals(assessment: AgentSignalAssessment | null): boolean {
   return (assessment?.signalScore ?? 0) >= 3;
 }
@@ -378,6 +402,8 @@ function buildReadiness(
 
 function buildAssignedModeSummary(
   agentType: ChannelAgentType | null,
+  channelOverrideAgentType: ChannelAgentType | null,
+  workspaceDefaultAgentType: ChannelAgentType | null,
   selectedAgent: AgentSignalAssessment,
 ): RegistrationDisplaySummary {
   if (!agentType) {
@@ -388,11 +414,56 @@ function buildAssignedModeSummary(
     };
   }
 
+  if (channelOverrideAgentType === "generic") {
+    return {
+      title: "Generic override selected",
+      summary:
+        "This channel explicitly overrides the workspace default and stays in generic Codex project mode.",
+    };
+  }
+
+  if (channelOverrideAgentType) {
+    return {
+      title: `${selectedAgent.label} override selected`,
+      summary:
+        "Discord will use a channel-specific override here instead of inheriting the workspace default mode.",
+    };
+  }
+
+  if (workspaceDefaultAgentType) {
+    return {
+      title: `${selectedAgent.label} workspace default`,
+      summary:
+        "This channel inherits the workspace default mode, so Discord will follow that shared runtime unless the channel is overridden.",
+    };
+  }
+
   return {
     title: `${selectedAgent.label} selected`,
     summary:
       "Discord will target this workspace through the selected specialized runtime whenever the project needs its own runbook, wrapper scripts, or control-plane conventions.",
   };
+}
+
+function buildAvailableAgentTypes(
+  row: DesktopRegistryRow,
+  bestMatch: AgentSignalAssessment | null,
+): ChannelAgentType[] {
+  const explicit = Array.isArray(row.workspace_allowed_agent_types) ? row.workspace_allowed_agent_types : [];
+  if (explicit.length > 0) {
+    return uniqueAgentTypes([
+      ...explicit,
+      row.workspace_default_agent_type,
+      row.channel_override_agent_type,
+      hasStrongRuntimeSignals(bestMatch) ? bestMatch?.type ?? null : null,
+    ]);
+  }
+
+  return uniqueAgentTypes([
+    row.workspace_default_agent_type,
+    row.channel_override_agent_type,
+    hasStrongRuntimeSignals(bestMatch) ? bestMatch?.type ?? null : null,
+  ]);
 }
 
 function buildBestFitSummary(
@@ -626,7 +697,11 @@ function buildRecommendedDiscordCommand(
 export function assessProjectRegistration(row: DesktopRegistryRow): RegistrationAssessment {
   const supportedAgents = getSupportedAgentSpecs();
   const assessments = supportedAgents.map((spec) => assessAgentAtPath(row.project_path, spec));
-  const selectedSpec = findSpec(row.agent_type);
+  const legacyDirectSelection = row.agent_type && row.channel_override_agent_type === undefined && row.workspace_default_agent_type === undefined;
+  const channelOverrideAgentType = row.channel_override_agent_type ?? (legacyDirectSelection ? row.agent_type : null);
+  const workspaceDefaultAgentType = row.workspace_default_agent_type ?? null;
+  const effectiveAgentType = row.effective_agent_type ?? channelOverrideAgentType ?? workspaceDefaultAgentType ?? row.agent_type;
+  const selectedSpec = findSpec(effectiveAgentType);
   const selectedAgent = selectedSpec
     ? assessments.find((assessment) => assessment.type === selectedSpec.type)!
     : {
@@ -643,9 +718,18 @@ export function assessProjectRegistration(row: DesktopRegistryRow): Registration
   const readiness = buildReadiness(row.project_path, selectedAgent, bestMatch?.signalScore ? bestMatch : null);
   const bestFit = buildBestFitSummary(bestMatch?.signalScore ? bestMatch : null, readiness);
   const starterPrompt = buildStarterPrompt(row.project_path, readiness, bestMatch?.signalScore ? bestMatch : null);
+  const availableAgentTypes = buildAvailableAgentTypes(
+    {
+      ...row,
+      channel_override_agent_type: channelOverrideAgentType,
+      workspace_default_agent_type: workspaceDefaultAgentType,
+      effective_agent_type: effectiveAgentType,
+    },
+    bestMatch?.signalScore ? bestMatch : null,
+  );
   let recommendedAction: RegistrationRecommendedAction | null = null;
 
-  if (!row.agent_type) {
+  if (!effectiveAgentType) {
     if (hasStrongRuntimeSignals(bestMatch)) {
       warnings.push(
         `This project is still in generic mode, but workspace signals suggest the specialized agent \`${bestMatch.type}\`.`,
@@ -663,40 +747,51 @@ export function assessProjectRegistration(row: DesktopRegistryRow): Registration
     hasStrongRuntimeSignals(bestMatch) &&
     bestMatch &&
     bestMatch.signalScore > selectedAgent.signalScore &&
-    bestMatch.type !== row.agent_type
+    bestMatch.type !== effectiveAgentType
   ) {
     warnings.push(
-      `Selected agent \`${row.agent_type}\` does not match the strongest workspace signals. Suggested agent: \`${bestMatch.type}\`.`,
+      `Selected agent \`${effectiveAgentType}\` does not match the strongest workspace signals. Suggested agent: \`${bestMatch.type}\`.`,
     );
     recommendedAction = {
       type: "set-agent",
       title: `Switch to ${bestMatch.type}`,
-      summary: `Replace \`${row.agent_type}\` with \`${bestMatch.type}\` for this channel.`,
+      summary: `Replace \`${effectiveAgentType}\` with \`${bestMatch.type}\` for this channel.`,
       agentType: bestMatch.type,
       discordCommand: buildRecommendedDiscordCommand("set-agent", bestMatch.type),
     };
   } else if (selectedSpec?.autoDetectable !== false && selectedAgent.signalScore === 0) {
-    warnings.push(`Selected agent \`${row.agent_type}\` has no matching runtime signals in this project path.`);
-    recommendedAction = {
-      type: "clear-agent",
-      title: "Use generic mode",
-      summary: `Clear \`${row.agent_type}\` and keep this channel in generic project mode.`,
-      agentType: null,
-      discordCommand: buildRecommendedDiscordCommand("clear-agent", null),
-    };
+    warnings.push(`Selected agent \`${effectiveAgentType}\` has no matching runtime signals in this project path.`);
+    if (channelOverrideAgentType) {
+      recommendedAction = {
+        type: "clear-agent",
+        title: "Use generic mode",
+        summary: `Clear \`${effectiveAgentType}\` and let this channel fall back to the workspace default or generic mode.`,
+        agentType: null,
+        discordCommand: buildRecommendedDiscordCommand("clear-agent", null),
+      };
+    }
   }
 
   return {
     channelId: row.channel_id,
     guildId: row.guild_id,
     projectPath: row.project_path,
-    selectedAgentType: row.agent_type,
-    assignedMode: buildAssignedModeSummary(row.agent_type, selectedAgent),
+    workspaceDefaultAgentType,
+    channelOverrideAgentType,
+    effectiveAgentType,
+    availableAgentTypes,
+    selectedAgentType: effectiveAgentType,
+    assignedMode: buildAssignedModeSummary(
+      effectiveAgentType,
+      channelOverrideAgentType,
+      workspaceDefaultAgentType,
+      selectedAgent,
+    ),
     selectedAgent,
     bestMatch: bestMatch?.signalScore ? bestMatch : null,
     bestFit,
     modeAlignment: buildModeAlignmentSummary(
-      row.agent_type,
+      effectiveAgentType,
       bestMatch?.signalScore ? bestMatch : null,
       bestFit,
       recommendedAction,
@@ -705,14 +800,14 @@ export function assessProjectRegistration(row: DesktopRegistryRow): Registration
     health: warnings.length > 0 ? "warning" : "ok",
     warnings,
     recommendedAction,
-    nextAction: buildNextAction(row.agent_type, readiness, recommendedAction),
+    nextAction: buildNextAction(effectiveAgentType, readiness, recommendedAction),
     runtimeContractSummary: buildRuntimeContractSummary(
       row.project_path,
       readiness,
       selectedAgent,
       bestMatch?.signalScore ? bestMatch : null,
     ),
-    discordTargetSummary: buildDiscordTargetSummary(row.agent_type, readiness, selectedAgent, recommendedAction),
+    discordTargetSummary: buildDiscordTargetSummary(effectiveAgentType, readiness, selectedAgent, recommendedAction),
     starterPrompt: starterPrompt.prompt,
     starterPromptReason: starterPrompt.reason,
     autoApprove: row.auto_approve === 1,

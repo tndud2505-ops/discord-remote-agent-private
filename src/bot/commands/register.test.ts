@@ -2,7 +2,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 
 const dbMocks = vi.hoisted(() => ({
+  getChannelAgentOverrideType: vi.fn(() => null),
+  getEffectiveChannelAgentType: vi.fn(() => null),
   getProject: vi.fn(),
+  getWorkspaceProfile: vi.fn(() => ({
+    workspace_key: "c:\\projects\\demo",
+    project_path: "C:\\Projects\\demo",
+    label: "demo",
+    default_agent_type: null,
+    allowed_agent_types: [],
+    created_at: new Date(0).toISOString(),
+    updated_at: new Date(0).toISOString(),
+  })),
   registerProject: vi.fn(),
 }));
 
@@ -36,6 +47,10 @@ describe("/register", () => {
     dbMocks.getProject.mockReturnValue(null);
     vi.spyOn(fs, "existsSync").mockReturnValue(true);
     registryMocks.assessProjectRegistration.mockReturnValue({
+      workspaceDefaultAgentType: null,
+      channelOverrideAgentType: null,
+      effectiveAgentType: null,
+      availableAgentTypes: [],
       selectedAgentType: null,
       modeAlignment: {
         state: "aligned",
@@ -122,6 +137,10 @@ describe("/register", () => {
 
   it("surfaces a specialized runtime recommendation when workspace signals are detected", async () => {
     registryMocks.assessProjectRegistration.mockReturnValue({
+      workspaceDefaultAgentType: null,
+      channelOverrideAgentType: null,
+      effectiveAgentType: null,
+      availableAgentTypes: ["kiwoom"],
       selectedAgentType: null,
       modeAlignment: {
         state: "optional-upgrade",
@@ -204,6 +223,10 @@ describe("/register", () => {
 
   it("shows a bootstrap-style first message for empty workspaces", async () => {
     registryMocks.assessProjectRegistration.mockReturnValue({
+      workspaceDefaultAgentType: null,
+      channelOverrideAgentType: null,
+      effectiveAgentType: null,
+      availableAgentTypes: [],
       selectedAgentType: null,
       modeAlignment: {
         state: "aligned",

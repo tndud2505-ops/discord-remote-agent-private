@@ -3,8 +3,11 @@ import { randomUUID } from "node:crypto";
 import {
   clearChannelAgent,
   getChannelAgent,
+  getChannelAgentOverrideType,
+  getChannelAgentType,
   getProject,
   getSession,
+  getWorkspaceProfileForChannel,
   upsertChannelAgent,
   upsertSession,
 } from "../../db/database.js";
@@ -23,14 +26,20 @@ function buildRegistrationAssessment(channelId: string, guildId: string) {
   if (!project) return null;
 
   const session = getSession(channelId);
-  const agent = getChannelAgent(channelId);
+  const channelOverrideAgentType = getChannelAgentOverrideType(channelId);
+  const effectiveAgentType = getChannelAgentType(channelId);
+  const workspaceProfile = getWorkspaceProfileForChannel(channelId);
   return assessProjectRegistration({
     channel_id: channelId,
     guild_id: guildId,
     project_path: project.project_path,
     auto_approve: project.auto_approve,
     created_at: project.created_at,
-    agent_type: agent?.agent_type ?? null,
+    agent_type: effectiveAgentType,
+    channel_override_agent_type: channelOverrideAgentType,
+    workspace_default_agent_type: workspaceProfile?.default_agent_type ?? null,
+    workspace_allowed_agent_types: workspaceProfile?.allowed_agent_types ?? [],
+    effective_agent_type: effectiveAgentType,
     session_id: session?.session_id ?? null,
     status: session?.status ?? null,
     last_activity: session?.last_activity ?? null,
@@ -58,7 +67,7 @@ function buildAssessmentLines(
   if (!assessment) return [];
 
   return [
-    `Assigned mode: **${assessment.assignedMode.title}**`,
+    `Effective mode: **${assessment.assignedMode.title}**`,
     assessment.assignedMode.summary,
     `Project readiness: **${assessment.readiness.title}**`,
     assessment.readiness.summary,
@@ -120,17 +129,37 @@ function buildStarterPromptLines(
   ];
 }
 
+function buildWorkspaceModeLines(
+  assessment: ReturnType<typeof buildRegistrationAssessment>,
+): string[] {
+  if (!assessment) return [];
+
+  const workspaceDefault = assessment.workspaceDefaultAgentType
+    ? `\`${assessment.workspaceDefaultAgentType}\``
+    : "Generic";
+  const channelOverride = assessment.channelOverrideAgentType
+    ? `\`${assessment.channelOverrideAgentType}\``
+    : "Inherit workspace default";
+  return [
+    `Workspace default: ${workspaceDefault}`,
+    `Channel override: ${channelOverride}`,
+    assessment.availableAgentTypes.length > 0
+      ? `Allowed specialized modes here: ${assessment.availableAgentTypes.map((agentType) => `\`${agentType}\``).join(", ")}`
+      : "Allowed specialized modes here: none saved. Keep Generic unless you intentionally add one.",
+  ];
+}
+
 export const data = new SlashCommandBuilder()
   .setName("agent")
-  .setDescription("Manage which agent role this channel should use")
+  .setDescription("Manage which mode this channel should use")
   .addSubcommand((subcommand) =>
     subcommand
       .setName("set")
-      .setDescription("Set the primary agent role for this channel")
+      .setDescription("Override the mode for this channel")
       .addStringOption((option) =>
         option
           .setName("type")
-          .setDescription("Which agent role this channel should use")
+          .setDescription("Which mode this channel should use")
           .setRequired(true)
           .setAutocomplete(true),
       ),
@@ -138,17 +167,17 @@ export const data = new SlashCommandBuilder()
   .addSubcommand((subcommand) =>
     subcommand
       .setName("status")
-      .setDescription("Show the current agent role for this channel"),
+      .setDescription("Show the current mode for this channel"),
   )
   .addSubcommand((subcommand) =>
     subcommand
       .setName("clear")
-      .setDescription("Return this channel to generic mode"),
+      .setDescription("Clear this channel override and return to the workspace default"),
   )
   .addSubcommand((subcommand) =>
     subcommand
       .setName("list")
-      .setDescription("List the available agent roles for channels"),
+      .setDescription("List the available modes for this workspace"),
   );
 
 export const deferReplyOptions = {
@@ -169,34 +198,36 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
       });
       return;
     }
-    const previousAgent = getChannelAgent(channelId);
+    const previousEffectiveAgentType = getChannelAgentType(channelId);
     const saved = upsertChannelAgent(channelId, guildId, agentType);
     const project = getProject(channelId);
     const profile = getAgentProfile(saved.agent_type);
     const currentSession = getSession(channelId);
-    const agentChanged = previousAgent?.agent_type !== agentType;
+    const assessment = buildRegistrationAssessment(channelId, guildId);
+    const agentChanged = previousEffectiveAgentType !== (assessment?.effectiveAgentType ?? null);
     if (agentChanged) {
       if (project) {
         upsertSession(currentSession?.id ?? randomUUID(), channelId, null, "idle");
       }
     }
     const activeNow = sessionManager.isActive(channelId);
-    const assessment = buildRegistrationAssessment(channelId, guildId);
     const assessmentLines = buildAssessmentLines(channelId, assessment);
+    const workspaceModeLines = buildWorkspaceModeLines(assessment);
     const starterPromptLines = buildStarterPromptLines(assessment);
 
     const embed = new EmbedBuilder()
-      .setTitle("Agent Role Updated")
+      .setTitle("Channel Mode Updated")
       .setColor(0x5865f2)
       .setDescription(
         [
           `Channel: <#${channelId}>`,
-          `Agent role: \`${saved.agent_type}\``,
+          `Channel override: \`${saved.agent_type}\``,
           `Profile: **${catalogEntry.label}**`,
           describeAgentType(saved.agent_type),
           project
             ? `Registered project: \`${project.project_path}\``
             : "Registered project: none",
+          ...workspaceModeLines,
           ...assessmentLines,
           ...starterPromptLines,
           "Main usage: send normal messages in this channel to direct the agent.",
@@ -213,19 +244,29 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
   }
 
   if (subcommand === "list") {
+    const assessment = buildRegistrationAssessment(channelId, guildId);
+    const visibleTypes = assessment?.availableAgentTypes?.length
+      ? new Set(assessment.availableAgentTypes)
+      : null;
+    const visibleAgents = listAgentCatalog().filter((agent) =>
+      visibleTypes
+        ? visibleTypes.has(agent.type)
+        : false,
+    );
     const embed = new EmbedBuilder()
-      .setTitle("Available Channel Modes")
+      .setTitle("Available Modes For This Workspace")
       .setColor(0x5865f2)
       .setDescription(
         [
-          "`generic`  **Default for normal repos**",
-          "Use this immediately after `/register` when the project mainly needs code reading, edits, and ordinary commands. No custom integration is required.",
+          visibleAgents.length > 0
+            ? "Only the specialized modes allowed for this workspace are shown below."
+            : "No specialized modes are saved for this workspace yet. This channel will stay in the standard project flow unless you add one from the desktop UI.",
           "",
-          "Choose a specialized mode only when the workspace clearly has its own runtime contract, wrapper scripts, or control-plane docs that Discord should follow.",
+          ...visibleAgents.map((agent) => `\`${agent.type}\`  **${agent.label}**\n${agent.description}`),
           "",
-          ...listAgentCatalog().map((agent) => `\`${agent.type}\`  **${agent.label}**\n${agent.description}`),
-          "",
-          "If you are unsure, stay generic and check `/agent status` after registration for any workspace-specific recommendation.",
+          assessment?.availableAgentTypes?.length
+            ? "If you are unsure, keep the workspace default. Use `/agent clear` to return this channel to the standard project flow."
+            : "If you are unsure, keep the standard project flow and check `/agent status` after registration for any workspace-specific recommendation.",
         ].join("\n"),
       );
 
@@ -234,20 +275,23 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
   }
 
   if (subcommand === "clear") {
-    const previousAgent = getChannelAgent(channelId);
+    const previousEffectiveAgentType = getChannelAgentType(channelId);
     const project = getProject(channelId);
     const currentSession = getSession(channelId);
+    const previousAgent = getChannelAgent(channelId);
     const hadSpecializedAgent = Boolean(previousAgent);
 
     clearChannelAgent(channelId);
-    if (hadSpecializedAgent && project) {
+    const assessment = buildRegistrationAssessment(channelId, guildId);
+    const effectiveChanged = previousEffectiveAgentType !== (assessment?.effectiveAgentType ?? null);
+    if (hadSpecializedAgent && project && effectiveChanged) {
       upsertSession(currentSession?.id ?? randomUUID(), channelId, null, "idle");
     }
-    const assessment = buildRegistrationAssessment(channelId, guildId);
+    const workspaceModeLines = buildWorkspaceModeLines(assessment);
     const starterPromptLines = buildStarterPromptLines(assessment);
 
     const embed = new EmbedBuilder()
-      .setTitle("Agent Role Cleared")
+      .setTitle("Channel Override Cleared")
       .setColor(0x10b981)
       .setDescription(
         [
@@ -255,12 +299,15 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
           project
             ? `Registered project: \`${project.project_path}\``
             : "Registered project: none",
+          ...workspaceModeLines,
           ...buildAssessmentLines(channelId, assessment),
           hadSpecializedAgent
-            ? "Next task will start from a fresh Codex session in generic mode."
-            : "This channel was already in generic mode.",
+            ? effectiveChanged
+              ? "Next task will start from a fresh Codex session using the workspace default mode."
+              : "The override was cleared, but the effective mode was already the same as the workspace default."
+            : "This channel was already inheriting the workspace default.",
           ...starterPromptLines,
-          "Use `/agent set` later only if this workspace actually needs one of the specialized runtimes.",
+          "Use `/agent set` later only when this one channel needs to differ from the workspace default.",
         ].join("\n"),
       );
 
@@ -270,25 +317,27 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
 
   const agent = getChannelAgent(channelId);
   const project = getProject(channelId);
-  const effectiveType = agent?.agent_type as ChannelAgentType | undefined;
+  const effectiveType = getChannelAgentType(channelId) ?? undefined;
   const assessment = buildRegistrationAssessment(channelId, guildId);
+  const workspaceModeLines = buildWorkspaceModeLines(assessment);
   const starterPromptLines = buildStarterPromptLines(assessment);
 
   if (!effectiveType) {
     const embed = new EmbedBuilder()
-      .setTitle("Agent Role")
+      .setTitle("Channel Mode")
       .setColor(0xf59e0b)
       .setDescription(
         [
           `Channel: <#${channelId}>`,
-          "Agent role: not selected",
-          "Generic project mode: active",
+          "Channel override: none",
+          "Effective mode: **Generic mode**",
           project
             ? `Registered project: \`${project.project_path}\``
             : "Registered project: none",
+          ...workspaceModeLines,
           ...buildAssessmentLines(channelId, assessment),
           ...starterPromptLines,
-          "You can keep using this project without selecting a specialized agent if you mainly want normal code reading, edits, and ordinary commands.",
+          "You can keep using this workspace without choosing a specialized mode if you mainly want normal code reading, edits, and ordinary commands.",
           `Optional: choose \`/agent set\` when this workspace matches a specialized runtime such as ${listAgentCatalog().map((agent) => agent.type).join(", ")}.`,
           "If this channel was specialized before and you want to return to generic mode, run `/agent clear`.",
           "Send normal messages in this channel to direct the current generic or specialized workflow.",
@@ -302,17 +351,18 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
   const profile = getAgentProfile(effectiveType);
 
   const embed = new EmbedBuilder()
-    .setTitle("Agent Role")
+    .setTitle("Channel Mode")
     .setColor(0x10b981)
     .setDescription(
       [
         `Channel: <#${channelId}>`,
-        `Agent role: \`${effectiveType}\``,
+        `Effective mode: \`${effectiveType}\``,
         `Profile: **${profile.label}**`,
         describeAgentType(effectiveType),
         project
           ? `Registered project: \`${project.project_path}\``
           : "Registered project: none",
+        ...workspaceModeLines,
         ...buildAssessmentLines(channelId, assessment),
         ...starterPromptLines,
       ].join("\n"),
@@ -325,7 +375,12 @@ export async function autocomplete(
   interaction: AutocompleteInteraction,
 ): Promise<void> {
   const focused = interaction.options.getFocused().trim().toLowerCase();
+  const assessment = buildRegistrationAssessment(interaction.channelId, interaction.guildId ?? "dm");
+  const visibleTypes = assessment?.availableAgentTypes?.length
+    ? new Set(assessment.availableAgentTypes)
+    : null;
   const options = listAgentCatalog()
+    .filter((agent) => visibleTypes ? visibleTypes.has(agent.type) : false)
     .filter((agent) =>
       focused.length === 0 ||
       agent.type.toLowerCase().includes(focused) ||

@@ -35,14 +35,18 @@ class CodexBotTray : Form
         public string GuildId;
         public string ProjectPath;
         public string AgentType;
+        public string WorkspaceDefaultAgentType;
+        public string AllowedAgentsCsv;
 
-        public RegistrationChoice(string label, string channelId, string guildId, string projectPath, string agentType)
+        public RegistrationChoice(string label, string channelId, string guildId, string projectPath, string agentType, string workspaceDefaultAgentType = "", string allowedAgentsCsv = "")
         {
             Label = label;
             ChannelId = channelId;
             GuildId = guildId;
             ProjectPath = projectPath;
             AgentType = agentType;
+            WorkspaceDefaultAgentType = workspaceDefaultAgentType;
+            AllowedAgentsCsv = allowedAgentsCsv;
         }
 
         public override string ToString()
@@ -927,7 +931,7 @@ class CodexBotTray : Form
 
     private string FriendlyAgentMode(string agentType)
     {
-        if (string.IsNullOrWhiteSpace(agentType)) return L("Generic", "일반");
+        if (string.IsNullOrWhiteSpace(agentType)) return L("Default Work Mode", "기본 작업");
         string catalogLabel = SupportedAgentLabel(agentType);
         if (!string.IsNullOrWhiteSpace(catalogLabel) && !string.Equals(catalogLabel, agentType, StringComparison.OrdinalIgnoreCase))
             return catalogLabel;
@@ -950,7 +954,7 @@ class CodexBotTray : Form
     private string FriendlyAgentPickerLabel(string agentType)
     {
         if (string.IsNullOrWhiteSpace(agentType))
-            return L("Generic", "일반");
+            return L("Default Work Mode", "기본 작업");
         string catalogLabel = SupportedAgentLabel(agentType);
         if (!string.IsNullOrWhiteSpace(catalogLabel) && !string.Equals(catalogLabel, agentType, StringComparison.OrdinalIgnoreCase))
             return catalogLabel;
@@ -987,7 +991,7 @@ class CodexBotTray : Form
         if (recommendedActionType == "clear-agent")
             return "Recommended Discord mode: clear the specialized runtime and return this channel to Generic.";
         if (recommendedActionType == "set-agent" && string.IsNullOrWhiteSpace(selectedAgentType))
-            return "Generic is still the safe default here. Only switch to " + FriendlyAgentMode(recommendedActionAgentType) + " if this Discord channel should follow that project-native runtime on purpose.";
+            return "Default work mode is still the safe default here. Only switch to " + FriendlyAgentMode(recommendedActionAgentType) + " if this Discord channel should follow that project-native runtime on purpose.";
         if (recommendedActionType == "set-agent" && !string.IsNullOrWhiteSpace(recommendedActionAgentType))
             return "Recommended Discord mode: switch this channel so Discord follows the stronger workspace runtime signals.";
         if (string.IsNullOrWhiteSpace(selectedAgentType))
@@ -1141,7 +1145,7 @@ class CodexBotTray : Form
         if (!string.IsNullOrWhiteSpace(nextAction))
             return nextAction;
         if (recommendedActionType == "clear-agent")
-            return "Return this channel to Generic so Discord goes back to the standard Codex workspace flow.";
+            return "Return this channel to the default work mode so Discord goes back to the standard Codex workspace flow.";
         if (recommendedActionType == "set-agent")
             return "Keep the current mode only if you intentionally want this channel to ignore the detected runtime fit.";
         if (string.IsNullOrWhiteSpace(selectedAgentType) && readinessLevel == "native-control-plane")
@@ -1180,10 +1184,207 @@ class CodexBotTray : Form
         return bestFitSummary;
     }
 
-    private ModeChoice[] BuildModeChoices()
+    private string[] ReadAgentTypeList(object value)
+    {
+        var items = ToObjectArray(value);
+        var list = new List<string>();
+        foreach (object item in items)
+        {
+            string agentType = (item ?? "").ToString().Trim();
+            if (string.IsNullOrWhiteSpace(agentType))
+                continue;
+            bool exists = false;
+            foreach (string existing in list)
+            {
+                if (string.Equals(existing, agentType, StringComparison.OrdinalIgnoreCase))
+                {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists)
+                list.Add(agentType);
+        }
+        return list.ToArray();
+    }
+
+    private string BuildAllowedAgentsCsv(object value)
+    {
+        return string.Join(",", ReadAgentTypeList(value));
+    }
+
+    private string[] ParseAgentTypesCsv(string csv)
+    {
+        if (string.IsNullOrWhiteSpace(csv))
+            return new string[0];
+
+        var parts = csv.Split(',');
+        var list = new List<string>();
+        foreach (string rawPart in parts)
+        {
+            string part = (rawPart ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(part))
+                continue;
+            bool exists = false;
+            foreach (string existing in list)
+            {
+                if (string.Equals(existing, part, StringComparison.OrdinalIgnoreCase))
+                {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists)
+                list.Add(part);
+        }
+        return list.ToArray();
+    }
+
+    private string NormalizeAllowedModesCsv(string defaultMode, string csv)
+    {
+        var values = new List<string>(ParseAgentTypesCsv(csv));
+        if (!string.IsNullOrWhiteSpace(defaultMode))
+        {
+            bool hasDefault = false;
+            foreach (string value in values)
+            {
+                if (string.Equals(value, defaultMode, StringComparison.OrdinalIgnoreCase))
+                {
+                    hasDefault = true;
+                    break;
+                }
+            }
+            if (!hasDefault)
+                values.Insert(0, defaultMode);
+        }
+        return string.Join(",", values.ToArray());
+    }
+
+    private string BuildAllowedModesSummary(string defaultMode, string csv)
+    {
+        var labels = new List<string>();
+        foreach (string agentType in ParseAgentTypesCsv(NormalizeAllowedModesCsv(defaultMode, csv)))
+        {
+            string label = FriendlyAgentPickerLabel(agentType);
+            if (!string.IsNullOrWhiteSpace(label))
+                labels.Add(label);
+        }
+
+        bool useCompactSummary = true;
+        if (useCompactSummary)
+        {
+            if (ParseAgentTypesCsv(csv).Length == 0)
+                return L("No extra modes selected.", "추가 모드 없음");
+
+            return L("Available here: ", "선택 가능: ") + string.Join(", ", labels.ToArray());
+        }
+
+        if (labels.Count == 0)
+            return L("No specialized modes selected. This link will stay in the default work mode.", "추가 모드를 고르지 않았습니다. 이 채널은 기본 작업으로 동작합니다.");
+
+        return L("Allowed here: ", "이 채널에서 허용: ") + string.Join(", ", labels.ToArray());
+    }
+
+    private string ShowAllowedModesPicker(string currentCsv)
+    {
+        var form = new Form()
+        {
+            Text = L("Choose Allowed Modes", "허용 모드 선택"),
+            Width = 420,
+            Height = 460,
+            StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            MaximizeBox = false,
+            MinimizeBox = false,
+            BackColor = BgPanel,
+            ForeColor = FgWhite
+        };
+
+        var intro = new Label()
+        {
+            Left = 16,
+            Top = 16,
+            Width = 372,
+            Height = 36,
+            Text = L("Pick the specialized modes this channel is allowed to switch into. Leave everything unchecked to keep the default work mode only.", "이 채널에서 고를 수 있는 특수 모드를 선택하세요. 전부 비우면 기본 작업만 사용합니다."),
+            Font = UiFont(8.4f),
+            ForeColor = FgGray,
+            BackColor = Color.Transparent
+        };
+        form.Controls.Add(intro);
+
+        var list = new CheckedListBox()
+        {
+            Left = 16,
+            Top = 62,
+            Width = 372,
+            Height = 286,
+            CheckOnClick = true,
+            BorderStyle = BorderStyle.FixedSingle,
+            BackColor = BgPanel,
+            ForeColor = FgWhite,
+            Font = UiFont(9.2f)
+        };
+
+        var selected = new HashSet<string>(ParseAgentTypesCsv(currentCsv), StringComparer.OrdinalIgnoreCase);
+        foreach (var agent in ReadSupportedAgents())
+        {
+            string type = ReadString(agent, "type");
+            if (string.IsNullOrWhiteSpace(type))
+                continue;
+            int index = list.Items.Add(new ModeChoice(FriendlyAgentPickerLabel(type), type));
+            if (selected.Contains(type))
+                list.SetItemChecked(index, true);
+        }
+        form.Controls.Add(list);
+
+        var clearBtn = MakeDarkButton(L("Clear", "비우기"), 16, 364, 88, 32, Color.FromArgb(32, 35, 41), FgWhite);
+        clearBtn.Click += (s, e) => {
+            for (int index = 0; index < list.Items.Count; index += 1)
+                list.SetItemChecked(index, false);
+        };
+        form.Controls.Add(clearBtn);
+
+        string result = currentCsv ?? "";
+        var saveBtn = MakeDarkButton(L("Save", "저장"), 284, 364, 104, 32, AccentBlue, Color.White);
+        saveBtn.Click += (s, e) => {
+            var values = new List<string>();
+            foreach (object item in list.CheckedItems)
+            {
+                var choice = item as ModeChoice;
+                if (choice != null && !string.IsNullOrWhiteSpace(choice.Value))
+                    values.Add(choice.Value);
+            }
+            result = string.Join(",", values.ToArray());
+            form.DialogResult = DialogResult.OK;
+            form.Close();
+        };
+        form.Controls.Add(saveBtn);
+
+        var cancelBtn = MakeDarkButton(L("Cancel", "취소"), 172, 364, 100, 32, BgButton, FgWhite);
+        cancelBtn.Click += (s, e) => {
+            form.DialogResult = DialogResult.Cancel;
+            form.Close();
+        };
+        form.Controls.Add(cancelBtn);
+
+        return form.ShowDialog() == DialogResult.OK ? result : currentCsv;
+    }
+
+    private ModeChoice[] BuildModeChoices(IEnumerable<string> allowedTypes = null)
     {
         var choices = new List<ModeChoice>();
         choices.Add(new ModeChoice(FriendlyAgentPickerLabel(""), ""));
+        HashSet<string> allowed = null;
+        if (allowedTypes != null)
+        {
+            allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string value in allowedTypes)
+            {
+                if (!string.IsNullOrWhiteSpace(value))
+                    allowed.Add(value.Trim());
+            }
+        }
 
         var supportedAgents = ReadSupportedAgents();
         if (supportedAgents.Count > 0)
@@ -1192,22 +1393,23 @@ class CodexBotTray : Form
             {
                 string type = ReadString(agent, "type");
                 if (string.IsNullOrWhiteSpace(type)) continue;
+                if (allowed != null && allowed.Count > 0 && !allowed.Contains(type)) continue;
                 choices.Add(new ModeChoice(FriendlyAgentPickerLabel(type), type));
             }
             return choices.ToArray();
         }
 
-        if (!IsAgentHidden("kiwoom"))
+        if ((allowed == null || allowed.Count == 0 || allowed.Contains("kiwoom")) && !IsAgentHidden("kiwoom"))
             choices.Add(new ModeChoice(FriendlyAgentPickerLabel("kiwoom"), "kiwoom"));
-        if (!IsAgentHidden("image-to-video"))
+        if ((allowed == null || allowed.Count == 0 || allowed.Contains("image-to-video")) && !IsAgentHidden("image-to-video"))
             choices.Add(new ModeChoice(FriendlyAgentPickerLabel("image-to-video"), "image-to-video"));
-        if (!IsAgentHidden("used-market-full"))
+        if ((allowed == null || allowed.Count == 0 || allowed.Contains("used-market-full")) && !IsAgentHidden("used-market-full"))
             choices.Add(new ModeChoice(FriendlyAgentPickerLabel("used-market-full"), "used-market-full"));
-        if (!IsAgentHidden("github-ai-review"))
+        if ((allowed == null || allowed.Count == 0 || allowed.Contains("github-ai-review")) && !IsAgentHidden("github-ai-review"))
             choices.Add(new ModeChoice(FriendlyAgentPickerLabel("github-ai-review"), "github-ai-review"));
-        if (!IsAgentHidden("discord-controller"))
+        if ((allowed == null || allowed.Count == 0 || allowed.Contains("discord-controller")) && !IsAgentHidden("discord-controller"))
             choices.Add(new ModeChoice(FriendlyAgentPickerLabel("discord-controller"), "discord-controller"));
-        if (!IsAgentHidden("frontend-ui"))
+        if ((allowed == null || allowed.Count == 0 || allowed.Contains("frontend-ui")) && !IsAgentHidden("frontend-ui"))
             choices.Add(new ModeChoice(FriendlyAgentPickerLabel("frontend-ui"), "frontend-ui"));
         return choices.ToArray();
     }
@@ -1215,7 +1417,7 @@ class CodexBotTray : Form
     private List<RegistrationChoice> BuildRegistrationChoices(string defaultGuildId)
     {
         var choices = new List<RegistrationChoice>();
-        choices.Add(new RegistrationChoice(L("New channel", "새 채널"), "", defaultGuildId ?? "", "", ""));
+        choices.Add(new RegistrationChoice(L("New link", "새 연결"), "", defaultGuildId ?? "", "", ""));
 
         if (registrySnapshot == null || !registrySnapshot.ContainsKey("registrations"))
             return choices;
@@ -1229,15 +1431,38 @@ class CodexBotTray : Form
             string guildId = ReadString(registration, "guildId");
             string projectPath = ReadString(registration, "projectPath");
             string agentType = ReadString(registration, "selectedAgentType");
+            string workspaceDefaultAgentType = ReadString(registration, "workspaceDefaultAgentType");
+            string allowedAgentsCsv = BuildAllowedAgentsCsv(registration.ContainsKey("availableAgentTypes") ? registration["availableAgentTypes"] : null);
             string folderName = "";
             try { folderName = Path.GetFileName(projectPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)); } catch { }
             if (string.IsNullOrWhiteSpace(folderName)) folderName = projectPath;
 
-            string label = "<#" + channelId + "> | " + folderName;
-            choices.Add(new RegistrationChoice(label, channelId, guildId, projectPath, agentType));
+            string label = FormatSavedLinkLabel(channelId, folderName);
+            choices.Add(new RegistrationChoice(label, channelId, guildId, projectPath, agentType, workspaceDefaultAgentType, allowedAgentsCsv));
         }
 
         return choices;
+    }
+
+    private string FormatSavedLinkLabel(string channelId, string folderName)
+    {
+        string trimmedFolder = string.IsNullOrWhiteSpace(folderName) ? L("Workspace", "워크스페이스") : folderName.Trim();
+        string compactId = CompactChannelId(channelId);
+        if (string.IsNullOrWhiteSpace(compactId))
+            return trimmedFolder;
+
+        return trimmedFolder + " | " + compactId;
+    }
+
+    private string CompactChannelId(string channelId)
+    {
+        string value = (channelId ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(value))
+            return "";
+        if (value.Length <= 8)
+            return value;
+
+        return value.Substring(0, 4) + "..." + value.Substring(value.Length - 4);
     }
 
     private List<Dictionary<string, object>> ReadRegisteredChannels()
@@ -1268,13 +1493,15 @@ class CodexBotTray : Form
         string guildId = ReadString(registration, "guildId");
         string projectPath = ReadString(registration, "projectPath");
         string agentType = ReadString(registration, "selectedAgentType");
+        string workspaceDefaultAgentType = ReadString(registration, "workspaceDefaultAgentType");
+        string allowedAgentsCsv = BuildAllowedAgentsCsv(registration.ContainsKey("availableAgentTypes") ? registration["availableAgentTypes"] : null);
         string folderName = "";
         try { folderName = Path.GetFileName(projectPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)); } catch { }
         if (string.IsNullOrWhiteSpace(folderName)) folderName = projectPath;
 
         string modeLabel = string.IsNullOrWhiteSpace(agentType) ? FriendlyAgentMode("") : FriendlyAgentMode(agentType);
         string label = "<#" + channelId + ">  |  " + modeLabel + "  |  " + folderName;
-        return new RegistrationChoice(label, channelId, guildId, projectPath, agentType);
+        return new RegistrationChoice(label, channelId, guildId, projectPath, agentType, workspaceDefaultAgentType, allowedAgentsCsv);
     }
 
     private void SelectModeChoice(ComboBox modeCombo, string modeValue)
@@ -1357,7 +1584,7 @@ class CodexBotTray : Form
 
     private string WorkspaceRegistryIntro()
     {
-        return "This panel binds Discord channels to local folders and Assigned modes. Use Connect Workspace here, or use /register and /agent from Discord.";
+        return "This panel links Discord channels to workspace folders and default modes. Use Link Channel here, or use /register and /agent from Discord.";
     }
 
     private string WorkspaceRegistryQuickStart()
@@ -1377,7 +1604,7 @@ class CodexBotTray : Form
 
     private string DeleteAgentLabel()
     {
-        return L("Delete Agent", "에이전트 삭제");
+        return L("Delete Mode", "모드 삭제");
     }
 
     private string BuildResetNextSessionPrompt(bool hasActiveRun)
@@ -1441,7 +1668,7 @@ class CodexBotTray : Form
 
         var title = new Label()
         {
-            Text = L("Agent Catalog", "에이전트 카탈로그"),
+            Text = L("Mode Catalog", "모드 카탈로그"),
             Left = 14, Top = 12, Width = btnWidth - 140, Height = 18,
             Font = new Font(FontFamily.GenericSansSerif, 9.5f, FontStyle.Bold),
             ForeColor = FgWhite, BackColor = Color.Transparent
@@ -1465,7 +1692,10 @@ class CodexBotTray : Form
             Font = new Font(FontFamily.GenericSansSerif, 8.2f),
             ForeColor = FgGray, BackColor = Color.Transparent
         };
+        body.Visible = false;
         panel.Controls.Add(body);
+        body.Visible = false;
+        body.Visible = false;
 
         int ay = 118;
         if (supportedAgents.Length > 0)
@@ -1477,6 +1707,7 @@ class CodexBotTray : Form
                 string type = ReadString(agent, "type");
                 string label = ReadString(agent, "label");
                 string description = ReadString(agent, "description");
+                string promptText = ReadString(agent, "promptText");
                 string entrypointHint = ReadString(agent, "entrypointHint");
                 bool isBuiltIn = ReadBool(agent, "isBuiltIn");
                 int usageCount = 0;
@@ -1484,7 +1715,10 @@ class CodexBotTray : Form
                 {
                     var registration = ToDictionary(registrationObj);
                     if (registration == null) continue;
-                    if (string.Equals(ReadString(registration, "selectedAgentType"), type, StringComparison.OrdinalIgnoreCase))
+                    string selectedAgentType = ReadString(registration, "selectedAgentType");
+                    string workspaceDefaultAgentType = ReadString(registration, "workspaceDefaultAgentType");
+                    if (string.Equals(selectedAgentType, type, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(workspaceDefaultAgentType, type, StringComparison.OrdinalIgnoreCase))
                         usageCount++;
                 }
                 AddAgentCatalogRow(panel, btnWidth, ay, type, label, description, entrypointHint, isBuiltIn, usageCount);
@@ -1505,7 +1739,7 @@ class CodexBotTray : Form
 
         var formTitle = new Label()
         {
-            Text = L("Add Custom Agent", "사용자 에이전트 추가"),
+            Text = L("Add Mode Preset", "모드 프리셋 추가"),
             Left = 14, Top = formTop, Width = btnWidth - 28, Height = 18,
             Font = new Font(FontFamily.GenericSansSerif, 9f, FontStyle.Bold),
             ForeColor = FgWhite, BackColor = Color.Transparent
@@ -1526,7 +1760,7 @@ class CodexBotTray : Form
 
         var typeLabel = new Label()
         {
-            Text = L("Agent Type (ID)", "에이전트 타입 (ID)"),
+            Text = L("Mode ID", "모드 ID"),
             Left = 14, Top = formTop + 62, Width = 150, Height = 16,
             Font = new Font(FontFamily.GenericSansSerif, 8.2f, FontStyle.Bold),
             ForeColor = FgWhite, BackColor = Color.Transparent
@@ -1548,7 +1782,7 @@ class CodexBotTray : Form
 
         var labelLabel = new Label()
         {
-            Text = L("Agent Name", "에이전트 이름"),
+            Text = L("Mode Name", "모드 이름"),
             Left = 14, Top = formTop + 114, Width = 150, Height = 16,
             Font = new Font(FontFamily.GenericSansSerif, 8.2f, FontStyle.Bold),
             ForeColor = FgWhite, BackColor = Color.Transparent
@@ -1567,10 +1801,74 @@ class CodexBotTray : Form
             SendMessage(((TextBox)s).Handle, EM_SETCUEBANNER, IntPtr.Zero, L("Brand Audit", "브랜드 점검"));
         };
         panel.Controls.Add(labelBox);
+        int promptTop = formTop + 166;
+        int promptHeight = 56;
 
+        #if false
+        panel.Controls.Add(new Label()
+        {
+            Text = L("Mode Prompt", "모드 프롬프트"),
+            Left = 16,
+            Top = promptTop - 18,
+            Width = 140,
+            Height = 14,
+            Font = UiFont(8.2f, FontStyle.Bold),
+            ForeColor = FgDimGray,
+            BackColor = Color.Transparent
+        });
+
+        var promptBoxLegacy1 = new TextBox()
+        {
+            Left = 16,
+            Top = promptTop,
+            Width = btnWidth - 32,
+            Height = promptHeight,
+            BackColor = BgDark,
+            ForeColor = Color.White,
+            BorderStyle = BorderStyle.FixedSingle,
+            Font = UiFont(8.8f),
+            Multiline = true,
+            ScrollBars = ScrollBars.Vertical
+        };
+        promptBoxLegacy1.HandleCreated += (s, e) => {
+            SendMessage(((TextBox)s).Handle, EM_SETCUEBANNER, IntPtr.Zero, L("Tell Codex how this mode should behave.", "이 모드에서 Codex가 어떻게 동작해야 하는지 적어주세요."));
+        };
+        panel.Controls.Add(promptBoxLegacy1);
+
+        panel.Controls.Add(new Label()
+        {
+            Text = L("Mode Prompt", "모드 프롬프트"),
+            Left = 16,
+            Top = promptTop - 18,
+            Width = 140,
+            Height = 14,
+            Font = UiFont(8.2f, FontStyle.Bold),
+            ForeColor = FgDimGray,
+            BackColor = Color.Transparent
+        });
+
+        var promptBoxLegacy2 = new TextBox()
+        {
+            Left = 16,
+            Top = promptTop,
+            Width = btnWidth - 32,
+            Height = promptHeight,
+            BackColor = BgDark,
+            ForeColor = Color.White,
+            BorderStyle = BorderStyle.FixedSingle,
+            Font = UiFont(8.8f),
+            Multiline = true,
+            ScrollBars = ScrollBars.Vertical
+        };
+        promptBoxLegacy2.HandleCreated += (s, e) => {
+            SendMessage(((TextBox)s).Handle, EM_SETCUEBANNER, IntPtr.Zero, L("Tell Codex how this mode should behave.", "이 모드에서 Codex가 어떻게 동작해야 하는지 적어주세요."));
+        };
+        panel.Controls.Add(promptBoxLegacy2);
+
+        #endif
         var descriptionLabel = new Label()
         {
-            Text = L("Agent Description", "에이전트 설명"),
+            Text = L("Mode Description", "모드 설명"),
             Left = 14, Top = formTop + 166, Width = 150, Height = 16,
             Font = new Font(FontFamily.GenericSansSerif, 8.2f, FontStyle.Bold),
             ForeColor = FgWhite, BackColor = Color.Transparent
@@ -1590,7 +1888,12 @@ class CodexBotTray : Form
         };
         panel.Controls.Add(descriptionBox);
 
-        var saveAgentBtn = MakeDarkButton(L("Save Agent", "에이전트 저장"), 14, formTop + 224, btnWidth - 28, 34, AccentBlue, Color.White);
+        var saveAgentBtn = MakeDarkButton(L("Save Mode Preset", "모드 프리셋 저장"), 14, formTop + 224, btnWidth - 28, 34, AccentBlue, Color.White);
+        saveAgentBtn.Text = L("Add Mode", "모드 추가");
+        saveAgentBtn.Text = L("Add Mode", "모드 추가");
+        saveAgentBtn.Text = L("Add Mode", "모드 추가");
+        saveAgentBtn.Text = L("Add Mode", "모드 추가");
+        saveAgentBtn.Text = L("Add Mode", "모드 추가");
         saveAgentBtn.Click += (s, ev) => {
             string rawType = typeBox.Text.Trim().ToLowerInvariant().Replace(" ", "-").Replace("_", "-");
             string agentLabel = labelBox.Text.Trim();
@@ -1600,7 +1903,7 @@ class CodexBotTray : Form
             {
                 MessageBox.Show(
                     L("Agent type, name, and description are required.", "에이전트 타입, 이름, 설명을 모두 입력하세요."),
-                    L("Add Custom Agent", "사용자 에이전트 추가"),
+                    L("Add Mode Preset", "모드 프리셋 추가"),
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Warning
                 );
@@ -1611,7 +1914,7 @@ class CodexBotTray : Form
             {
                 MessageBox.Show(
                     L("`generic` is reserved for the default channel mode.", "`generic`은 기본 채널 모드 예약어입니다."),
-                    L("Add Custom Agent", "사용자 에이전트 추가"),
+                    L("Add Mode Preset", "모드 프리셋 추가"),
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Warning
                 );
@@ -1622,7 +1925,7 @@ class CodexBotTray : Form
             {
                 MessageBox.Show(
                     L("Built-in agent types cannot be overwritten from the tray UI.", "기본 제공 에이전트 타입은 트레이 UI에서 덮어쓸 수 없습니다."),
-                    L("Add Custom Agent", "사용자 에이전트 추가"),
+                    L("Add Mode Preset", "모드 프리셋 추가"),
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Warning
                 );
@@ -1640,7 +1943,7 @@ class CodexBotTray : Form
             {
                 MessageBox.Show(
                     L("Custom agent saved. It is now available in the mode picker and `/agent set`.", "사용자 에이전트를 저장했습니다. 이제 모드 선택기와 `/agent set`에 바로 나타납니다."),
-                    L("Add Custom Agent", "사용자 에이전트 추가"),
+                    L("Add Mode Preset", "모드 프리셋 추가"),
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Information
                 );
@@ -1662,7 +1965,7 @@ class CodexBotTray : Form
             else customCount++;
         }
 
-        title.Text = L("Agent Catalog", "에이전트 카탈로그");
+        title.Text = L("Mode Catalog", "모드 카탈로그");
         title.Left = 16;
         title.Top = 14;
         title.Width = btnWidth - 152;
@@ -1726,7 +2029,7 @@ class CodexBotTray : Form
 
         formTop = 110 + rowCount * rowHeight;
 
-        formTitle.Text = L("Add Custom Agent", "커스텀 에이전트 추가");
+        formTitle.Text = L("Add Mode Preset", "모드 프리셋 추가");
         formTitle.Left = 16;
         formTitle.Top = formTop;
         formTitle.Width = btnWidth - 32;
@@ -1743,7 +2046,7 @@ class CodexBotTray : Form
         formBody.Height = 18;
         formBody.Font = UiFont(8.4f);
 
-        typeLabel.Text = L("Agent Type (ID)", "에이전트 타입 (ID)");
+        typeLabel.Text = L("Mode ID", "모드 ID");
         typeLabel.Left = 16;
         typeLabel.Top = formTop + 58;
         typeLabel.Width = 180;
@@ -1751,7 +2054,7 @@ class CodexBotTray : Form
         typeLabel.Font = UiFont(8.2f, FontStyle.Bold);
         typeLabel.ForeColor = FgDimGray;
 
-        labelLabel.Text = L("Agent Name", "에이전트 이름");
+        labelLabel.Text = L("Mode Name", "모드 이름");
         labelLabel.Left = (btnWidth / 2) + 4;
         labelLabel.Top = formTop + 58;
         labelLabel.Width = 160;
@@ -1773,7 +2076,7 @@ class CodexBotTray : Form
         labelBox.BackColor = BgDark;
         labelBox.Font = UiFont(9.6f);
 
-        descriptionLabel.Text = L("Agent Description", "에이전트 설명");
+        descriptionLabel.Text = L("Mode Description", "모드 설명");
         descriptionLabel.Left = 16;
         descriptionLabel.Top = formTop + 118;
         descriptionLabel.Width = 180;
@@ -1789,7 +2092,7 @@ class CodexBotTray : Form
         descriptionBox.Font = UiFont(9.4f);
         descriptionBox.Multiline = true;
 
-        saveAgentBtn.Text = L("Save Agent", "에이전트 저장");
+        saveAgentBtn.Text = L("Save Mode Preset", "모드 프리셋 저장");
         saveAgentBtn.Left = btnWidth - 188;
         saveAgentBtn.Top = formTop + 208;
         saveAgentBtn.Width = 172;
@@ -1928,7 +2231,7 @@ class CodexBotTray : Form
 
         var title = new Label()
         {
-            Text = L("Connect Workspace", "워크스페이스 연결"),
+            Text = L("Link Channel", "채널 연결"),
             Left = 14, Top = 12, Width = btnWidth - 28, Height = 18,
             Font = new Font(FontFamily.GenericSansSerif, 9.5f, FontStyle.Bold),
             ForeColor = FgWhite, BackColor = Color.Transparent
@@ -1955,7 +2258,7 @@ class CodexBotTray : Form
 
         var existingLabel = new Label()
         {
-            Text = L("Load Existing Channel", "기존 채널 불러오기"),
+            Text = L("Saved Link", "저장된 연결"),
             Left = 14, Top = 74, Width = 180, Height = 16,
             Font = new Font(FontFamily.GenericSansSerif, 8.2f, FontStyle.Bold),
             ForeColor = FgWhite, BackColor = Color.Transparent
@@ -1977,7 +2280,7 @@ class CodexBotTray : Form
 
         var channelLabel = new Label()
         {
-            Text = L("Discord Channel ID", "디스코드 채널 ID"),
+            Text = L("Channel ID", "채널 ID"),
             Left = 14, Top = 130, Width = 150, Height = 16,
             Font = new Font(FontFamily.GenericSansSerif, 8.2f, FontStyle.Bold),
             ForeColor = FgWhite, BackColor = Color.Transparent
@@ -2022,7 +2325,7 @@ class CodexBotTray : Form
 
         var folderLabel = new Label()
         {
-            Text = L("Project Folder", "프로젝트 폴더"),
+            Text = L("Workspace Folder", "워크스페이스 폴더"),
             Left = 14, Top = 182, Width = 150, Height = 16,
             Font = new Font(FontFamily.GenericSansSerif, 8.2f, FontStyle.Bold),
             ForeColor = FgWhite, BackColor = Color.Transparent
@@ -2080,6 +2383,8 @@ class CodexBotTray : Form
             modeCombo.SelectedIndex = 0;
         panel.Controls.Add(modeCombo);
 
+        string allowedModesCsv = "";
+
         var freshCheck = new CheckBox()
         {
             Text = ResetNextSessionLabel(),
@@ -2090,7 +2395,129 @@ class CodexBotTray : Form
         };
         panel.Controls.Add(freshCheck);
 
-        var connectBtn = MakeDarkButton(L("Save Connection", "연결 저장"), 204, 252, btnWidth - 218, 32, AccentBlue, Color.White);
+        panel.Controls.Add(new Label()
+        {
+            Text = L("Optional Specialized Modes", "선택 가능한 추가 모드"),
+            Left = 16, Top = 0, Width = 0, Height = 14,
+            Font = UiFont(8.2f, FontStyle.Bold),
+            ForeColor = FgDimGray, BackColor = BgPanel
+        });
+        var allowedBox = new TextBox()
+        {
+            Left = 0, Top = 0, Width = 0, Height = 0,
+            Visible = false,
+            BackColor = BgDark,
+            ForeColor = Color.White,
+            BorderStyle = BorderStyle.FixedSingle,
+            Font = DataFont(9.0f)
+        };
+        allowedBox.HandleCreated += (s, e) => {
+            SendMessage(((TextBox)s).Handle, EM_SETCUEBANNER, IntPtr.Zero, "github-ai-review,git-issue-research");
+        };
+        panel.Controls.Add(allowedBox);
+        allowedBox.ReadOnly = true;
+
+        #if false
+        var chooseModesBtn = MakeDarkButton(
+            L("Choose", "선택"),
+            compact ? 16 : btnWidth - 120,
+            compact ? allowedFieldTop + 38 : allowedFieldTop,
+            compact ? fieldWidth : 104,
+            34,
+            BgButton,
+            FgWhite
+        );
+        chooseModesBtn.Text = L("Pick Modes", "모드 선택");
+        chooseModesBtn.Click += (s, e) => {
+            var selectedModeChoice = modeCombo.SelectedItem as ModeChoice;
+            string selectedModeValue = selectedModeChoice == null ? "" : selectedModeChoice.Value;
+            allowedModesCsv = NormalizeAllowedModesCsv(selectedModeValue, ShowAllowedModesPicker(allowedModesCsv));
+            allowedBox.Text = BuildAllowedModesSummary(selectedModeValue, allowedModesCsv);
+            modeCombo.Items.Clear();
+            foreach (var choice in BuildModeChoices(ParseAgentTypesCsv(allowedModesCsv)))
+                modeCombo.Items.Add(choice);
+            SelectModeChoice(modeCombo, selectedModeValue);
+        };
+        panel.Controls.Add(chooseModesBtn);
+
+        var removeBtn = MakeDarkButton(
+            L("Remove Link", "연결 삭제"),
+            removeLeft,
+            removeTop,
+            removeWidth,
+            34,
+            Color.FromArgb(34, 45, 58),
+            Color.FromArgb(216, 223, 232)
+        );
+        removeBtn.Text = L("Remove Link", "연결 삭제");
+        removeBtn.Visible = false;
+        removeBtn.Enabled = false;
+        removeBtn.Click += (s, e) => {
+            var selectedRegistration = existingCombo.SelectedItem as RegistrationChoice;
+            if (selectedRegistration == null || string.IsNullOrWhiteSpace(selectedRegistration.ChannelId))
+                return;
+
+            var confirm = MessageBox.Show(
+                L("Remove this saved channel link?\n\nThe Discord channel will stay, but this controller will stop routing it to the workspace.", "저장된 채널 연결을 삭제할까요?\n\n디스코드 채널 자체는 남아 있지만, 이 컨트롤러의 워크스페이스 연결은 제거됩니다."),
+                L("Remove Link", "연결 삭제"),
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning
+            );
+            if (confirm != DialogResult.Yes)
+                return;
+
+            if (RunRegistryAction("remove-registration", "--channel-id", selectedRegistration.ChannelId))
+                RebuildControlPanel();
+        };
+        panel.Controls.Add(removeBtn);
+        #endif
+        allowedBox.ReadOnly = true;
+        allowedBox.Font = UiFont(8.8f);
+        #if false
+        int saveLeft = 0;
+        int allowedFieldTop = 0;
+        int saveWidth = 0;
+        int removeLeft = 0;
+        int removeTop = 0;
+        int removeWidth = 0;
+
+        var chooseModesBtn = MakeDarkButton(L("Choose", "선택"), saveLeft, allowedFieldTop, saveWidth, 30, BgButton, FgWhite);
+        chooseModesBtn.Click += (s, e) => {
+            var selectedModeChoice = modeCombo.SelectedItem as ModeChoice;
+            string selectedModeValue = selectedModeChoice == null ? "" : selectedModeChoice.Value;
+            allowedModesCsv = NormalizeAllowedModesCsv(selectedModeValue, ShowAllowedModesPicker(allowedModesCsv));
+            allowedBox.Text = BuildAllowedModesSummary(selectedModeValue, allowedModesCsv);
+            modeCombo.Items.Clear();
+            foreach (var choice in BuildModeChoices(ParseAgentTypesCsv(allowedModesCsv)))
+                modeCombo.Items.Add(choice);
+            SelectModeChoice(modeCombo, selectedModeValue);
+        };
+        panel.Controls.Add(chooseModesBtn);
+
+        var removeBtn = MakeDarkButton(L("Remove Link", "연결 삭제"), removeLeft, removeTop, removeWidth, 34, Color.FromArgb(34, 45, 58), Color.FromArgb(216, 223, 232));
+        removeBtn.Enabled = false;
+        removeBtn.Click += (s, e) => {
+            var selectedRegistration = existingCombo.SelectedItem as RegistrationChoice;
+            if (selectedRegistration == null || string.IsNullOrWhiteSpace(selectedRegistration.ChannelId))
+                return;
+
+            var confirm = MessageBox.Show(
+                L("Remove this saved channel link?\n\nThe Discord channel will stay, but this controller will stop routing it to the workspace.", "이 저장된 채널 연결을 삭제할까요?\n\n디스코드 채널 자체는 남아 있지만, 이 컨트롤러의 워크스페이스 연결은 해제됩니다."),
+                L("Remove Link", "연결 삭제"),
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning
+            );
+            if (confirm != DialogResult.Yes)
+                return;
+
+            if (RunRegistryAction("remove-registration", "--channel-id", selectedRegistration.ChannelId))
+                RebuildControlPanel();
+        };
+        panel.Controls.Add(removeBtn);
+
+        var connectBtn = MakeDarkButton(L("Save Channel Link", "채널 연결 저장"), 204, 252, btnWidth - 218, 32, AccentBlue, Color.White);
+        #endif
+        var connectBtn = MakeDarkButton("Save Channel Link", 204, 252, btnWidth - 218, 32, AccentBlue, Color.White);
         var modePreviewLabel = new Label()
         {
             Text = "",
@@ -2100,7 +2527,7 @@ class CodexBotTray : Form
         };
         panel.Controls.Add(modePreviewLabel);
 
-        title.Text = L("Connect Workspace", "워크스페이스 연결");
+        title.Text = L("Link Channel", "채널 연결");
         title.Left = 16;
         title.Top = 14;
         title.Width = btnWidth - 32;
@@ -2144,7 +2571,7 @@ class CodexBotTray : Form
         existingRail.Controls.Add(existingCombo);
         panel.Controls.Add(existingRail);
 
-        existingLabel.Text = L("Load Existing Channel", "기존 채널 불러오기");
+        existingLabel.Text = L("Registered Channel", "등록된 채널");
         existingLabel.Left = 14;
         existingLabel.Top = 12;
         existingLabel.Width = 180;
@@ -2172,7 +2599,7 @@ class CodexBotTray : Form
         existingCombo.BackColor = BgDark;
         existingCombo.Font = UiFont(9.5f);
 
-        channelLabel.Text = L("Discord Channel ID", "디스코드 채널 ID");
+        channelLabel.Text = L("Channel ID", "채널 ID");
         channelLabel.Left = 16;
         channelLabel.Top = 172;
         channelLabel.Width = 190;
@@ -2202,7 +2629,7 @@ class CodexBotTray : Form
         guildBox.BackColor = BgDark;
         guildBox.Font = DataFont(9.6f);
 
-        folderLabel.Text = L("Project Folder", "프로젝트 폴더");
+        folderLabel.Text = L("Workspace Folder", "워크스페이스 폴더");
         folderLabel.Left = 16;
         folderLabel.Top = 232;
         folderLabel.Width = 150;
@@ -2244,7 +2671,7 @@ class CodexBotTray : Form
         freshCheck.Height = 20;
         freshCheck.Font = UiFont(8.6f);
 
-        connectBtn.Text = L("Save Connection", "연결 저장");
+        connectBtn.Text = L("Save Channel Link", "채널 연결 저장");
         connectBtn.Left = btnWidth - 196;
         connectBtn.Top = 362;
         connectBtn.Width = 180;
@@ -2282,7 +2709,11 @@ class CodexBotTray : Form
             channelBox.Text = selectedRegistration.ChannelId;
             guildBox.Text = string.IsNullOrWhiteSpace(selectedRegistration.GuildId) ? defaultGuildId ?? "" : selectedRegistration.GuildId;
             folderBox.Text = selectedRegistration.ProjectPath;
-            SelectModeChoice(modeCombo, selectedRegistration.AgentType);
+            allowedBox.Text = selectedRegistration.AllowedAgentsCsv ?? "";
+            modeCombo.Items.Clear();
+            foreach (var choice in BuildModeChoices(ParseAgentTypesCsv(selectedRegistration.AllowedAgentsCsv)))
+                modeCombo.Items.Add(choice);
+            SelectModeChoice(modeCombo, selectedRegistration.WorkspaceDefaultAgentType);
             freshCheck.Checked = false;
             updateModePreview();
         };
@@ -2307,12 +2738,14 @@ class CodexBotTray : Form
 
             var selectedChoice = modeCombo.SelectedItem as ModeChoice;
             string selectedMode = selectedChoice == null ? "" : selectedChoice.Value;
+            string allowedAgentsCsv = allowedBox.Text.Trim();
             bool success = RunRegistryAction(
                 "connect-workspace",
                 "--channel-id", channelId,
                 "--guild-id", guildId,
                 "--project-path", projectPath,
                 "--agent-type", string.IsNullOrWhiteSpace(selectedMode) ? "generic" : selectedMode,
+                "--allowed-agents", allowedAgentsCsv,
                 "--fresh-session", freshCheck.Checked ? "true" : "false"
             );
 
@@ -2341,18 +2774,29 @@ class CodexBotTray : Form
             ? ToObjectArray(registrySnapshot["registrations"])
             : new object[0];
         bool compact = btnWidth < 860;
-        int rowHeight = compact ? 88 : 60;
+        int rowHeight = compact ? 82 : 56;
         int rowCount = supportedAgents.Count;
-        int listHeight = rowCount > 0 ? (rowCount * rowHeight) + 10 : 54;
-        int formHeight = compact ? 166 : 128;
-        int panelHeight = 148 + listHeight + formHeight;
+        int listHeight = rowCount > 0 ? (rowCount * rowHeight) + 6 : 38;
+        int formTop = 64 + listHeight;
+        int formFieldTop = formTop + 30;
+        int fieldGap = 16;
+        int typeFieldWidth = compact ? btnWidth - 32 : (btnWidth - 48) / 2;
+        int nameFieldLeft = compact ? 16 : 16 + typeFieldWidth + fieldGap;
+        int nameFieldTop = compact ? formFieldTop + 52 : formFieldTop + 18;
+        int nameFieldWidth = compact ? btnWidth - 32 : btnWidth - nameFieldLeft - 16;
+        int addButtonWidth = compact ? btnWidth - 32 : 148;
+        int addButtonLeft = compact ? 16 : btnWidth - 16 - addButtonWidth;
+        int promptTop = compact ? nameFieldTop + 52 : formFieldTop + 56;
+        int promptHeight = compact ? 68 : 58;
+        int addButtonTop = promptTop + promptHeight + 14;
+        int panelHeight = addButtonTop + 52;
         var panel = new Panel() { Left = 25, Top = y, Width = btnWidth, Height = panelHeight, BackColor = BgPanel };
         using (var path = RoundedRect(new Rectangle(0, 0, btnWidth, panelHeight), 8))
             panel.Region = new Region(path);
 
         var title = new Label()
         {
-            Text = L("Agents", "에이전트"),
+            Text = L("Modes", "모드"),
             Left = 16, Top = 14, Width = btnWidth - 32, Height = 22,
             Font = UiFont(14f, FontStyle.Bold),
             ForeColor = FgWhite, BackColor = Color.Transparent
@@ -2361,23 +2805,24 @@ class CodexBotTray : Form
 
         var body = new Label()
         {
-            Text = L("Add or remove agent presets.", "에이전트 프리셋을 추가하거나 삭제합니다."),
+            Text = L("Add or remove mode presets.", "모드 프리셋을 추가하거나 삭제합니다."),
             Left = 16, Top = 40, Width = btnWidth - 32, Height = 16,
             Font = UiFont(8.4f),
             ForeColor = FgGray, BackColor = Color.Transparent
         };
         panel.Controls.Add(body);
+        body.Visible = false;
 
         panel.Controls.Add(new Label()
         {
             Left = 16,
-            Top = 66,
+            Top = 48,
             Width = btnWidth - 32,
             Height = 1,
             BackColor = SepColor
         });
 
-        int ay = 78;
+        int ay = 60;
         if (supportedAgents.Count > 0)
         {
             foreach (var agent in supportedAgents)
@@ -2385,6 +2830,7 @@ class CodexBotTray : Form
                 string type = ReadString(agent, "type");
                 string label = ReadString(agent, "label");
                 string description = ReadString(agent, "description");
+                string promptText = ReadString(agent, "promptText");
                 string entrypointHint = ReadString(agent, "entrypointHint");
                 bool isBuiltIn = ReadBool(agent, "isBuiltIn");
                 int usageCount = 0;
@@ -2392,10 +2838,13 @@ class CodexBotTray : Form
                 {
                     var registration = ToDictionary(registrationObj);
                     if (registration == null) continue;
-                    if (string.Equals(ReadString(registration, "selectedAgentType"), type, StringComparison.OrdinalIgnoreCase))
+                    string selectedAgentType = ReadString(registration, "selectedAgentType");
+                    string workspaceDefaultAgentType = ReadString(registration, "workspaceDefaultAgentType");
+                    if (string.Equals(selectedAgentType, type, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(workspaceDefaultAgentType, type, StringComparison.OrdinalIgnoreCase))
                         usageCount++;
                 }
-                AddMinimalAgentCatalogRow(panel, btnWidth, ay, type, label, description, entrypointHint, isBuiltIn, usageCount);
+                AddMinimalAgentCatalogRow(panel, btnWidth, ay, type, label, description, promptText, entrypointHint, isBuiltIn, usageCount);
                 ay += rowHeight;
             }
         }
@@ -2403,7 +2852,7 @@ class CodexBotTray : Form
         {
             panel.Controls.Add(new Label()
             {
-                Text = L("No agents visible. Add a new agent below.", "보이는 에이전트가 없습니다. 아래에서 새 에이전트를 추가하세요."),
+                Text = L("No modes visible. Add a new mode preset below.", "보이는 모드가 없습니다. 아래에서 새 모드 프리셋을 추가하세요."),
                 Left = 16,
                 Top = ay + 6,
                 Width = btnWidth - 32,
@@ -2414,24 +2863,14 @@ class CodexBotTray : Form
             });
         }
 
-        int formTop = 86 + listHeight;
-        int formFieldTop = formTop + 30;
-        int fieldGap = 16;
-        int typeFieldWidth = compact ? btnWidth - 32 : (btnWidth - 48) / 2;
-        int nameFieldLeft = compact ? 16 : 16 + typeFieldWidth + fieldGap;
-        int nameFieldTop = compact ? formFieldTop + 52 : formFieldTop;
-        int nameFieldWidth = compact ? btnWidth - 32 : btnWidth - nameFieldLeft - 16;
-        int addButtonWidth = compact ? btnWidth - 32 : 148;
-        int addButtonLeft = compact ? 16 : btnWidth - 16 - addButtonWidth;
-        int addButtonTop = compact ? nameFieldTop + 52 : formFieldTop + 52;
-
         panel.Controls.Add(new Label()
         {
-            Text = L("Add Agent", "에이전트 추가"),
+            Text = L("Add Mode Preset", "모드 프리셋 추가"),
             Left = 16, Top = formTop, Width = btnWidth - 32, Height = 18,
             Font = UiFont(11.5f, FontStyle.Bold),
             ForeColor = FgWhite, BackColor = Color.Transparent
         });
+        ((Label)panel.Controls[panel.Controls.Count - 1]).Text = L("Add Mode", "모드 추가");
 
         panel.Controls.Add(new Label()
         {
@@ -2475,17 +2914,50 @@ class CodexBotTray : Form
         };
         panel.Controls.Add(labelBox);
 
-        var saveAgentBtn = MakeDarkButton(L("Add Agent", "에이전트 추가"), addButtonLeft, addButtonTop, addButtonWidth, 34, AccentBlue, Color.White);
+        panel.Controls.Add(new Label()
+        {
+            Text = L("Mode Prompt", "모드 프롬프트"),
+            Left = 16,
+            Top = promptTop - 18,
+            Width = 140,
+            Height = 14,
+            Font = UiFont(8.2f, FontStyle.Bold),
+            ForeColor = FgDimGray,
+            BackColor = Color.Transparent
+        });
+
+        var promptBox = new TextBox()
+        {
+            Left = 16,
+            Top = promptTop,
+            Width = btnWidth - 32,
+            Height = promptHeight,
+            BackColor = BgDark,
+            ForeColor = Color.White,
+            BorderStyle = BorderStyle.FixedSingle,
+            Font = UiFont(8.8f),
+            Multiline = true,
+            ScrollBars = ScrollBars.Vertical
+        };
+        promptBox.HandleCreated += (s, e) => {
+            SendMessage(((TextBox)s).Handle, EM_SETCUEBANNER, IntPtr.Zero, L("Tell Codex how this mode should behave.", "이 모드에서 Codex가 어떻게 동작해야 하는지 적어주세요."));
+        };
+        panel.Controls.Add(promptBox);
+
+        var saveAgentBtn = MakeDarkButton(L("Add Mode Preset", "모드 프리셋 추가"), addButtonLeft, addButtonTop, addButtonWidth, 34, AccentBlue, Color.White);
         saveAgentBtn.Click += (s, ev) => {
             string rawType = typeBox.Text.Trim().ToLowerInvariant().Replace(" ", "-").Replace("_", "-");
             string agentLabel = labelBox.Text.Trim();
-            string description = agentLabel;
+            string promptText = promptBox.Text.Trim();
+            string description = string.IsNullOrWhiteSpace(promptText)
+                ? agentLabel
+                : promptText.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)[0].Trim();
 
             if (string.IsNullOrWhiteSpace(rawType) || string.IsNullOrWhiteSpace(agentLabel))
             {
                 MessageBox.Show(
                     L("Type and name are required.", "타입과 이름을 입력하세요."),
-                    L("Add Agent", "에이전트 추가"),
+                    L("Add Mode Preset", "모드 프리셋 추가"),
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Warning
                 );
@@ -2496,7 +2968,7 @@ class CodexBotTray : Form
             {
                 MessageBox.Show(
                     L("`generic` is reserved for the default channel mode.", "`generic`은 기본 채널 모드로 예약되어 있습니다."),
-                    L("Add Agent", "에이전트 추가"),
+                    L("Add Mode Preset", "모드 프리셋 추가"),
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Warning
                 );
@@ -2507,7 +2979,7 @@ class CodexBotTray : Form
             {
                 MessageBox.Show(
                     L("Built-in agent types cannot be overwritten from the tray UI.", "기본 에이전트 타입은 트레이 UI에서 덮어쓸 수 없습니다."),
-                    L("Add Agent", "에이전트 추가"),
+                    L("Add Mode Preset", "모드 프리셋 추가"),
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Warning
                 );
@@ -2518,30 +2990,34 @@ class CodexBotTray : Form
                 "upsert-custom-agent",
                 "--type", rawType,
                 "--label", agentLabel,
-                "--description", description
+                "--description", description,
+                "--prompt", promptText
             ))
             {
                 typeBox.Text = "";
                 labelBox.Text = "";
+                promptBox.Text = "";
                 RebuildControlPanel();
             }
         };
         panel.Controls.Add(saveAgentBtn);
+        saveAgentBtn.Text = L("Add Mode", "모드 추가");
 
         controlPanel.Controls.Add(panel);
         return y + panelHeight + 10;
     }
 
-    private void AddMinimalAgentCatalogRow(Panel panel, int btnWidth, int top, string type, string label, string description, string hint, bool isBuiltIn, int usageCount)
+    private void AddMinimalAgentCatalogRow(Panel panel, int btnWidth, int top, string type, string label, string description, string promptText, string hint, bool isBuiltIn, int usageCount)
     {
         bool compact = btnWidth < 860;
-        int actionWidth = compact ? 96 : 108;
+        int actionWidth = compact ? 104 : 116;
         int contentLeft = compact ? 16 : 174;
         int contentWidth = compact
             ? btnWidth - contentLeft - actionWidth - 28
             : btnWidth - contentLeft - actionWidth - 32;
         int actionLeft = btnWidth - actionWidth - 16;
-        int actionTop = compact ? top + 52 : top + 18;
+        int editTop = compact ? top + 30 : top + 18;
+        int deleteTop = compact ? top + 56 : top + 18;
         int usageTop = compact ? top + 4 : top + 2;
 
         panel.Controls.Add(new Label()
@@ -2585,7 +3061,17 @@ class CodexBotTray : Form
             AutoEllipsis = true
         });
 
-        var deleteBtn = MakeDarkButton(DeleteAgentLabel(), actionLeft, actionTop, actionWidth, 24, BtnStop, DangerText);
+        var editBtn = MakeDarkButton(L("Edit", "편집"), actionLeft, editTop, compact ? actionWidth : 52, 24, Color.FromArgb(32, 35, 41), FgWhite);
+        editBtn.Font = UiFont(7.8f, FontStyle.Bold);
+        editBtn.Click += (s, ev) => {
+            if (OpenModeEditorDialog(type, label, description, promptText, isBuiltIn))
+                RebuildControlPanel();
+        };
+        panel.Controls.Add(editBtn);
+
+        int deleteWidth = compact ? actionWidth : 58;
+        int deleteLeft = compact ? actionLeft : actionLeft + 58;
+        var deleteBtn = MakeDarkButton(DeleteAgentLabel(), deleteLeft, deleteTop, deleteWidth, 24, BtnStop, DangerText);
         deleteBtn.Font = UiFont(7.8f, FontStyle.Bold);
         deleteBtn.Click += (s, ev) => {
             var confirm = MessageBox.Show(
@@ -2617,14 +3103,14 @@ class CodexBotTray : Form
     private int AddMinimalWorkspaceConnectPanel(int y, int btnWidth)
     {
         bool compact = btnWidth < 860;
-        int panelHeight = compact ? 356 : 270;
+        int panelHeight = compact ? 514 : 384;
         var panel = new Panel() { Left = 25, Top = y, Width = btnWidth, Height = panelHeight, BackColor = BgPanel };
         using (var path = RoundedRect(new Rectangle(0, 0, btnWidth, panelHeight), 8))
             panel.Region = new Region(path);
 
         panel.Controls.Add(new Label()
         {
-            Text = L("Connect Workspace", "워크스페이스 연결"),
+            Text = L("Link Channel", "채널 연결"),
             Left = 16, Top = 14, Width = btnWidth - 32, Height = 22,
             Font = UiFont(14f, FontStyle.Bold),
             ForeColor = FgWhite, BackColor = Color.Transparent
@@ -2647,13 +3133,18 @@ class CodexBotTray : Form
         int freshTop = compact ? 312 : 236;
         int freshLeft = compact ? 16 : 252;
         int freshWidth = compact ? fieldWidth : btnWidth - 448;
-        int saveTop = compact ? 330 : 230;
-        int saveLeft = compact ? 16 : btnWidth - 196;
+        int allowedTop = compact ? 346 : 272;
+        int allowedFieldTop = compact ? 364 : 290;
+        int saveTop = compact ? 408 : 332;
         int saveWidth = compact ? fieldWidth : 180;
+        int removeWidth = compact ? fieldWidth : 132;
+        int removeLeft = compact ? 16 : btnWidth - (saveWidth + removeWidth + 26);
+        int removeTop = compact ? saveTop + 40 : saveTop;
+        int saveLeft = compact ? 16 : btnWidth - 196;
 
         panel.Controls.Add(new Label()
         {
-            Text = L("Existing Channel", "기존 채널"),
+            Text = L("Saved Link", "저장된 연결"),
             Left = 16, Top = 50, Width = 180, Height = 14,
             Font = UiFont(8.2f, FontStyle.Bold),
             ForeColor = FgDimGray, BackColor = Color.Transparent
@@ -2696,7 +3187,7 @@ class CodexBotTray : Form
 
         panel.Controls.Add(new Label()
         {
-            Text = L("Project Folder", "프로젝트 폴더"),
+            Text = L("Workspace Folder", "워크스페이스 폴더"),
             Left = 16, Top = 162, Width = 150, Height = 14,
             Font = UiFont(8.2f, FontStyle.Bold),
             ForeColor = FgDimGray, BackColor = Color.Transparent
@@ -2733,7 +3224,7 @@ class CodexBotTray : Form
 
         panel.Controls.Add(new Label()
         {
-            Text = L("Agent", "에이전트"),
+            Text = L("Default Mode", "기본 모드"),
             Left = 16, Top = agentTop, Width = 140, Height = 14,
             Font = UiFont(8.2f, FontStyle.Bold),
             ForeColor = FgDimGray, BackColor = Color.Transparent
@@ -2753,6 +3244,8 @@ class CodexBotTray : Form
             modeCombo.SelectedIndex = 0;
         panel.Controls.Add(modeCombo);
 
+        string allowedModesCsv = "";
+
         var freshCheck = new CheckBox()
         {
             Text = ResetNextSessionLabel(),
@@ -2763,53 +3256,156 @@ class CodexBotTray : Form
         };
         panel.Controls.Add(freshCheck);
 
-        var connectBtn = MakeDarkButton(L("Save Connection", "연결 저장"), saveLeft, saveTop, saveWidth, 34, AccentBlue, Color.White);
+        var connectBtn = MakeDarkButton(L("Save Channel Link", "채널 연결 저장"), saveLeft, saveTop, saveWidth, 34, AccentBlue, Color.White);
+        panel.Controls.Add(new Label()
+        {
+            Text = L("Allowed Modes (comma-separated)", "허용 모드 (쉼표로 구분)"),
+            Left = 16, Top = allowedTop, Width = fieldWidth, Height = 14,
+            Font = UiFont(8.2f, FontStyle.Bold),
+            ForeColor = FgDimGray, BackColor = Color.Transparent
+        });
+        ((Label)panel.Controls[panel.Controls.Count - 1]).Text = L("Optional Specialized Modes", "선택 가능한 추가 모드");
+        var allowedBox = new TextBox()
+        {
+            Left = 16, Top = allowedFieldTop, Width = compact ? fieldWidth : fieldWidth - 128, Height = 30,
+            BackColor = BgDark,
+            ForeColor = Color.White,
+            BorderStyle = BorderStyle.FixedSingle,
+            Font = DataFont(9.0f)
+        };
+        allowedBox.HandleCreated += (s, e) => {
+            SendMessage(((TextBox)s).Handle, EM_SETCUEBANNER, IntPtr.Zero, "github-ai-review,git-issue-research");
+        };
+        panel.Controls.Add(allowedBox);
+        allowedBox.ReadOnly = true;
+        panel.Controls.Add(new Label()
+        {
+            Text = L("Optional Specialized Modes", "선택 가능한 추가 모드"),
+            Left = 16, Top = allowedTop, Width = fieldWidth, Height = 14,
+            Font = UiFont(8.2f, FontStyle.Bold),
+            ForeColor = FgDimGray, BackColor = BgPanel
+        });
+
+        var chooseModesBtn = MakeDarkButton(
+            L("Choose", "선택"),
+            compact ? 16 : btnWidth - 120,
+            compact ? allowedFieldTop + 38 : allowedFieldTop,
+            compact ? fieldWidth : 104,
+            34,
+            BgButton,
+            FgWhite
+        );
+        chooseModesBtn.Text = L("Pick Modes", "모드 선택");
+        chooseModesBtn.Click += (s, e) => {
+            var selectedModeChoice = modeCombo.SelectedItem as ModeChoice;
+            string selectedModeValue = selectedModeChoice == null ? "" : selectedModeChoice.Value;
+            allowedModesCsv = NormalizeAllowedModesCsv(selectedModeValue, ShowAllowedModesPicker(allowedModesCsv));
+            allowedBox.Text = BuildAllowedModesSummary(selectedModeValue, allowedModesCsv);
+            modeCombo.Items.Clear();
+            foreach (var choice in BuildModeChoices(ParseAgentTypesCsv(allowedModesCsv)))
+                modeCombo.Items.Add(choice);
+            SelectModeChoice(modeCombo, selectedModeValue);
+        };
+        panel.Controls.Add(chooseModesBtn);
+
+        var removeBtn = MakeDarkButton(
+            L("Remove Link", "연결 삭제"),
+            removeLeft,
+            removeTop,
+            removeWidth,
+            34,
+            Color.FromArgb(34, 45, 58),
+            Color.FromArgb(216, 223, 232)
+        );
+        removeBtn.Enabled = false;
+        removeBtn.Click += (s, e) => {
+            var selectedRegistration = existingCombo.SelectedItem as RegistrationChoice;
+            if (selectedRegistration == null || string.IsNullOrWhiteSpace(selectedRegistration.ChannelId))
+                return;
+
+            var confirm = MessageBox.Show(
+                L("Remove this saved channel link?\n\nThe Discord channel will stay, but this controller will stop routing it to the workspace.", "저장된 채널 연결을 삭제할까요?\n\n디스코드 채널 자체는 남아 있지만, 이 컨트롤러의 워크스페이스 연결은 제거됩니다."),
+                L("Remove Link", "연결 삭제"),
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning
+            );
+            if (confirm != DialogResult.Yes)
+                return;
+
+            if (RunRegistryAction("remove-registration", "--channel-id", selectedRegistration.ChannelId))
+                RebuildControlPanel();
+        };
+        panel.Controls.Add(removeBtn);
+
         existingCombo.SelectedIndexChanged += (s, e) => {
             var selectedRegistration = existingCombo.SelectedItem as RegistrationChoice;
             if (selectedRegistration == null) return;
             channelBox.Text = selectedRegistration.ChannelId;
             currentGuildId = string.IsNullOrWhiteSpace(selectedRegistration.GuildId) ? defaultGuildId ?? "" : selectedRegistration.GuildId;
             folderBox.Text = selectedRegistration.ProjectPath;
-            SelectModeChoice(modeCombo, selectedRegistration.AgentType);
+            allowedModesCsv = NormalizeAllowedModesCsv(selectedRegistration.WorkspaceDefaultAgentType, selectedRegistration.AllowedAgentsCsv ?? "");
+            allowedBox.Text = BuildAllowedModesSummary(selectedRegistration.WorkspaceDefaultAgentType, allowedModesCsv);
+            modeCombo.Items.Clear();
+            foreach (var choice in BuildModeChoices(ParseAgentTypesCsv(allowedModesCsv)))
+                modeCombo.Items.Add(choice);
+            SelectModeChoice(modeCombo, selectedRegistration.WorkspaceDefaultAgentType);
             freshCheck.Checked = false;
+            removeBtn.Visible = !string.IsNullOrWhiteSpace(selectedRegistration.ChannelId);
+            removeBtn.Enabled = !string.IsNullOrWhiteSpace(selectedRegistration.ChannelId);
         };
+        var initialRegistration = existingCombo.SelectedItem as RegistrationChoice;
+        if (initialRegistration != null)
+        {
+            allowedModesCsv = NormalizeAllowedModesCsv(initialRegistration.WorkspaceDefaultAgentType, initialRegistration.AllowedAgentsCsv ?? "");
+            allowedBox.Text = BuildAllowedModesSummary(initialRegistration.WorkspaceDefaultAgentType, allowedModesCsv);
+            removeBtn.Visible = !string.IsNullOrWhiteSpace(initialRegistration.ChannelId);
+            removeBtn.Enabled = !string.IsNullOrWhiteSpace(initialRegistration.ChannelId);
+        }
         connectBtn.Click += (s, e) => {
             string channelId = channelBox.Text.Trim();
             string guildId = (currentGuildId ?? "").Trim();
             string projectPath = folderBox.Text.Trim();
+            var selectedChoice = modeCombo.SelectedItem as ModeChoice;
+            string selectedMode = selectedChoice == null ? "" : selectedChoice.Value;
+            string allowedAgentsCsv = NormalizeAllowedModesCsv(selectedMode, allowedModesCsv);
 
             if (string.IsNullOrWhiteSpace(channelId) || string.IsNullOrWhiteSpace(projectPath))
             {
-                MessageBox.Show(L("Channel ID and Project Folder are required.", "채널 ID와 프로젝트 폴더를 입력하세요."), L("Connect Workspace", "워크스페이스 연결"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(L("Channel ID and Workspace Folder are required.", "채널 ID와 워크스페이스 폴더를 입력하세요."), L("Link Channel", "채널 연결"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
             if (string.IsNullOrWhiteSpace(guildId))
             {
-                MessageBox.Show(L("Set the Discord Server ID in Settings first.", "먼저 설정에서 Discord 서버 ID를 입력하세요."), L("Connect Workspace", "워크스페이스 연결"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(L("Set the Discord Server ID in Settings first.", "먼저 설정에서 Discord 서버 ID를 입력하세요."), L("Link Channel", "채널 연결"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
             if (!Directory.Exists(projectPath))
             {
-                MessageBox.Show(L("Project Folder does not exist:\n", "프로젝트 폴더가 없습니다:\n") + projectPath, L("Connect Workspace", "워크스페이스 연결"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(L("Workspace Folder does not exist:\n", "워크스페이스 폴더가 없습니다:\n") + projectPath, L("Link Channel", "채널 연결"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
-            var selectedChoice = modeCombo.SelectedItem as ModeChoice;
-            string selectedMode = selectedChoice == null ? "" : selectedChoice.Value;
             bool success = RunRegistryAction(
                 "connect-workspace",
                 "--channel-id", channelId,
                 "--guild-id", guildId,
                 "--project-path", projectPath,
                 "--agent-type", string.IsNullOrWhiteSpace(selectedMode) ? "generic" : selectedMode,
+                "--allowed-agents", allowedAgentsCsv,
                 "--fresh-session", freshCheck.Checked ? "true" : "false"
             );
 
             if (success)
             {
                 activeControlPanelTab = "connect";
+                MessageBox.Show(
+                    L("Channel link saved. Send a normal Discord message in that channel to start or resume this workspace.", "채널 연결을 저장했습니다. 이제 해당 채널에서 일반 메시지를 보내면 이 워크스페이스로 시작하거나 이어집니다."),
+                    L("Link Channel", "채널 연결"),
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information
+                );
                 RebuildControlPanel();
             }
         };
@@ -2819,11 +3415,209 @@ class CodexBotTray : Form
         return y + panelHeight + 10;
     }
 
+    private bool OpenModeEditorDialog(string type, string label, string description, string promptText, bool isBuiltIn)
+    {
+        var form = new Form()
+        {
+            Text = L("Edit Mode", "모드 편집"),
+            Width = 520,
+            Height = 430,
+            StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            MaximizeBox = false,
+            MinimizeBox = false,
+            BackColor = BgPanel,
+            ForeColor = FgWhite
+        };
+
+        form.Controls.Add(new Label()
+        {
+            Text = L("Mode Type", "모드 타입"),
+            Left = 16,
+            Top = 16,
+            Width = 120,
+            Height = 14,
+            Font = UiFont(8.2f, FontStyle.Bold),
+            ForeColor = FgDimGray,
+            BackColor = Color.Transparent
+        });
+
+        var typeBox = new TextBox()
+        {
+            Left = 16,
+            Top = 34,
+            Width = 468,
+            Height = 30,
+            Text = type,
+            ReadOnly = true,
+            BackColor = BgDark,
+            ForeColor = Color.White,
+            BorderStyle = BorderStyle.FixedSingle,
+            Font = DataFont(9.2f)
+        };
+        form.Controls.Add(typeBox);
+
+        form.Controls.Add(new Label()
+        {
+            Text = L("Mode Name", "모드 이름"),
+            Left = 16,
+            Top = 76,
+            Width = 120,
+            Height = 14,
+            Font = UiFont(8.2f, FontStyle.Bold),
+            ForeColor = FgDimGray,
+            BackColor = Color.Transparent
+        });
+
+        var labelBox = new TextBox()
+        {
+            Left = 16,
+            Top = 94,
+            Width = 468,
+            Height = 30,
+            Text = label,
+            ReadOnly = isBuiltIn,
+            BackColor = BgDark,
+            ForeColor = Color.White,
+            BorderStyle = BorderStyle.FixedSingle,
+            Font = UiFont(9.2f)
+        };
+        form.Controls.Add(labelBox);
+
+        form.Controls.Add(new Label()
+        {
+            Text = L("Summary", "요약"),
+            Left = 16,
+            Top = 136,
+            Width = 120,
+            Height = 14,
+            Font = UiFont(8.2f, FontStyle.Bold),
+            ForeColor = FgDimGray,
+            BackColor = Color.Transparent
+        });
+
+        var descriptionBox = new TextBox()
+        {
+            Left = 16,
+            Top = 154,
+            Width = 468,
+            Height = 48,
+            Text = description,
+            ReadOnly = isBuiltIn,
+            BackColor = BgDark,
+            ForeColor = Color.White,
+            BorderStyle = BorderStyle.FixedSingle,
+            Font = UiFont(9.0f),
+            Multiline = true
+        };
+        form.Controls.Add(descriptionBox);
+
+        form.Controls.Add(new Label()
+        {
+            Text = L("Mode Prompt", "모드 프롬프트"),
+            Left = 16,
+            Top = 214,
+            Width = 140,
+            Height = 14,
+            Font = UiFont(8.2f, FontStyle.Bold),
+            ForeColor = FgDimGray,
+            BackColor = Color.Transparent
+        });
+
+        var promptBox = new TextBox()
+        {
+            Left = 16,
+            Top = 232,
+            Width = 468,
+            Height = 96,
+            Text = promptText ?? "",
+            BackColor = BgDark,
+            ForeColor = Color.White,
+            BorderStyle = BorderStyle.FixedSingle,
+            Font = UiFont(9.0f),
+            Multiline = true,
+            ScrollBars = ScrollBars.Vertical
+        };
+        form.Controls.Add(promptBox);
+
+        form.Controls.Add(new Label()
+        {
+            Text = isBuiltIn
+                ? L("Built-in modes keep their system instructions. The text below is appended as your operator prompt for this mode.", "기본 모드는 시스템 지시를 유지하고, 아래 텍스트만 사용자 프롬프트로 추가됩니다.")
+                : L("Custom modes use this prompt as the reusable instruction block that will be appended to the Codex session.", "커스텀 모드는 아래 프롬프트가 Codex 세션에 재사용 지시문으로 추가됩니다."),
+            Left = 16,
+            Top = 334,
+            Width = 468,
+            Height = 32,
+            Font = UiFont(8.0f),
+            ForeColor = FgGray,
+            BackColor = Color.Transparent
+        });
+
+        bool saved = false;
+        var clearBtn = MakeDarkButton(L("Clear Prompt", "프롬프트 비우기"), 16, 372, 104, 32, Color.FromArgb(32, 35, 41), FgWhite);
+        clearBtn.Click += (s, e) => {
+            promptBox.Text = "";
+        };
+        form.Controls.Add(clearBtn);
+
+        var saveBtn = MakeDarkButton(L("Save", "저장"), 380, 372, 104, 32, AccentBlue, Color.White);
+        saveBtn.Click += (s, e) => {
+            if (isBuiltIn)
+            {
+                if (RunRegistryAction("upsert-mode-prompt", "--type", type, "--prompt", promptBox.Text.Trim()))
+                {
+                    saved = true;
+                    form.DialogResult = DialogResult.OK;
+                    form.Close();
+                }
+                return;
+            }
+
+            string nextLabel = labelBox.Text.Trim();
+            string nextDescription = descriptionBox.Text.Trim();
+            if (string.IsNullOrWhiteSpace(nextLabel) || string.IsNullOrWhiteSpace(nextDescription))
+            {
+                MessageBox.Show(
+                    L("Name and summary are required for custom modes.", "커스텀 모드는 이름과 요약이 필요합니다."),
+                    L("Edit Mode", "모드 편집"),
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning
+                );
+                return;
+            }
+
+            if (RunRegistryAction(
+                "upsert-custom-agent",
+                "--type", type,
+                "--label", nextLabel,
+                "--description", nextDescription,
+                "--prompt", promptBox.Text.Trim()
+            ))
+            {
+                saved = true;
+                form.DialogResult = DialogResult.OK;
+                form.Close();
+            }
+        };
+        form.Controls.Add(saveBtn);
+
+        var cancelBtn = MakeDarkButton(L("Cancel", "취소"), 268, 372, 100, 32, BgButton, FgWhite);
+        cancelBtn.Click += (s, e) => {
+            form.DialogResult = DialogResult.Cancel;
+            form.Close();
+        };
+        form.Controls.Add(cancelBtn);
+
+        form.ShowDialog();
+        return saved;
+    }
+
     private int AddMinimalControlPanelTabs(int y, int btnWidth)
     {
         var tabs = new ModeChoice[] {
             new ModeChoice(L("Connect", "연결"), "connect"),
-            new ModeChoice(L("Agents", "에이전트"), "agents")
+            new ModeChoice(L("Modes", "모드"), "agents")
         };
 
         int gap = 6;
@@ -2926,6 +3720,7 @@ class CodexBotTray : Form
                 : L("Open Settings to finish setup", "설정에서 초기 연결을 마무리하세요"),
             Left = narrow ? 25 : 74, Top = y + 24,
             Width = 360, Height = 16,
+            Visible = narrow || !hasEnv,
             Font = UiFont(8.8f),
             ForeColor = hasEnv ? (running ? AccentGreen : FgGray) : AccentAmber,
             BackColor = Color.Transparent
@@ -2991,7 +3786,83 @@ class CodexBotTray : Form
         y += 14;
         y = AddMinimalControlPanelTabs(y, btnWidth);
 
-        if (hasEnv)
+        bool useCompactFooter = false;
+        if (useCompactFooter)
+        {
+            int footerButtonWidth = hasEnv ? (btnWidth - 10) / 2 : btnWidth;
+            if (hasEnv)
+            {
+                if (botStarting)
+                {
+                    var startingBtn = MakeDarkButton(L("Starting...", "시작 중..."), 25, y, footerButtonWidth, 36, BgPanel, FgDimGray);
+                    startingBtn.Enabled = false;
+                    controlPanel.Controls.Add(startingBtn);
+                }
+                else if (running)
+                {
+                    var stopBtn = MakeDarkButton(L("Stop Bot", "봇 중지"), 25, y, footerButtonWidth, 36, Color.FromArgb(168, 88, 88), FgWhite);
+                    stopBtn.Click += (s, ev) => { StopBot(null, null); RebuildControlPanel(); };
+                    controlPanel.Controls.Add(stopBtn);
+                }
+                else
+                {
+                    var startBtn = MakeDarkButton(L("Start Bot", "봇 시작"), 25, y, footerButtonWidth, 36, Color.FromArgb(63, 111, 176), FgWhite);
+                    startBtn.Click += (s, ev) => { StartBot(null, null); };
+                    controlPanel.Controls.Add(startBtn);
+                }
+            }
+
+            int settingsLeft = hasEnv ? 25 + footerButtonWidth + 10 : 25;
+            int settingsWidth = hasEnv ? footerButtonWidth : btnWidth;
+            var compactSettingsBtn = MakeDarkButton(L("Settings", "설정"), settingsLeft, y, settingsWidth, 36, Color.FromArgb(34, 45, 58), Color.FromArgb(216, 223, 232));
+            compactSettingsBtn.Click += (s, ev) => {
+                OpenSettings(null, null);
+                UpdateStatus();
+                BuildMenu();
+            };
+            controlPanel.Controls.Add(compactSettingsBtn);
+            y += 44;
+        }
+
+        bool useCompactSetupRow = false;
+        if (useCompactSetupRow)
+        {
+            int footerButtonWidth = hasEnv ? (btnWidth - 10) / 2 : btnWidth;
+            if (hasEnv)
+            {
+                if (botStarting)
+                {
+                    var startingBtn = MakeDarkButton(L("Starting...", "시작 중..."), 25, y, footerButtonWidth, 36, BgPanel, FgDimGray);
+                    startingBtn.Enabled = false;
+                    controlPanel.Controls.Add(startingBtn);
+                }
+                else if (running)
+                {
+                    var stopBtn = MakeDarkButton(L("Stop Bot", "봇 중지"), 25, y, footerButtonWidth, 36, Color.FromArgb(168, 88, 88), FgWhite);
+                    stopBtn.Click += (s, ev) => { StopBot(null, null); RebuildControlPanel(); };
+                    controlPanel.Controls.Add(stopBtn);
+                }
+                else
+                {
+                    var startBtn = MakeDarkButton(L("Start Bot", "봇 시작"), 25, y, footerButtonWidth, 36, Color.FromArgb(63, 111, 176), FgWhite);
+                    startBtn.Click += (s, ev) => { StartBot(null, null); };
+                    controlPanel.Controls.Add(startBtn);
+                }
+            }
+
+            int settingsLeft = hasEnv ? 25 + footerButtonWidth + 10 : 25;
+            int settingsWidth = hasEnv ? footerButtonWidth : btnWidth;
+            var compactSettingsBtn = MakeDarkButton(L("Settings", "설정"), settingsLeft, y, settingsWidth, 36, Color.FromArgb(34, 45, 58), Color.FromArgb(216, 223, 232));
+            compactSettingsBtn.Click += (s, ev) => {
+                OpenSettings(null, null);
+                UpdateStatus();
+                BuildMenu();
+            };
+            controlPanel.Controls.Add(compactSettingsBtn);
+            y += 44;
+        }
+
+        if (!useCompactSetupRow && hasEnv)
         {
             y = string.Equals(activeControlPanelTab, "agents", StringComparison.OrdinalIgnoreCase)
                 ? AddMinimalAgentCatalogPanel(y, btnWidth)
@@ -3022,6 +3893,45 @@ class CodexBotTray : Form
 
         controlPanel.Controls.Add(new Label() { Left = 25, Top = y, Width = btnWidth, Height = 1, BackColor = SepColor });
         y += 14;
+
+        bool useCompactActionRow = true;
+        if (useCompactActionRow)
+        {
+            int footerButtonWidth = hasEnv ? (btnWidth - 10) / 2 : btnWidth;
+            if (hasEnv)
+            {
+                if (botStarting)
+                {
+                    var startingBtn = MakeDarkButton(L("Starting...", "시작 중..."), 25, y, footerButtonWidth, 36, BgPanel, FgDimGray);
+                    startingBtn.Enabled = false;
+                    controlPanel.Controls.Add(startingBtn);
+                }
+                else if (running)
+                {
+                    var stopBtn = MakeDarkButton(L("Stop Bot", "봇 중지"), 25, y, footerButtonWidth, 36, Color.FromArgb(168, 88, 88), FgWhite);
+                    stopBtn.Click += (s, ev) => { StopBot(null, null); RebuildControlPanel(); };
+                    controlPanel.Controls.Add(stopBtn);
+                }
+                else
+                {
+                    var startBtn = MakeDarkButton(L("Start Bot", "봇 시작"), 25, y, footerButtonWidth, 36, Color.FromArgb(63, 111, 176), FgWhite);
+                    startBtn.Click += (s, ev) => { StartBot(null, null); };
+                    controlPanel.Controls.Add(startBtn);
+                }
+            }
+
+            int settingsLeft = hasEnv ? 25 + footerButtonWidth + 10 : 25;
+            int settingsWidth = hasEnv ? footerButtonWidth : btnWidth;
+            var compactSettingsBtn = MakeDarkButton(L("Settings", "설정"), settingsLeft, y, settingsWidth, 36, Color.FromArgb(34, 45, 58), Color.FromArgb(216, 223, 232));
+            compactSettingsBtn.Click += (s, ev) => {
+                OpenSettings(null, null);
+                UpdateStatus();
+                BuildMenu();
+            };
+            controlPanel.Controls.Add(compactSettingsBtn);
+            y += 44;
+            goto FooterDone;
+        }
 
         if (hasEnv)
         {
@@ -3055,6 +3965,7 @@ class CodexBotTray : Form
         controlPanel.Controls.Add(settingsBtn);
         y += 52;
 
+FooterDone:
         int desiredHeight = y + 35;
         int minHeight = 620;
         int maxHeight = Screen.PrimaryScreen.WorkingArea.Height - 40;
@@ -7408,6 +8319,81 @@ class CodexBotTray : Form
             return;
         }
 
+        bool useMinimalFooterRow = true;
+        if (useMinimalFooterRow)
+        {
+            int footerButtonWidth = hasEnv ? (btnWidth - 10) / 2 : btnWidth;
+            if (hasEnv)
+            {
+                if (running)
+                {
+                    var stopBtn = MakeDarkButton(L("Stop Bot", "봇 중지"), 25, y, footerButtonWidth, 36, Color.FromArgb(168, 88, 88), FgWhite);
+                    stopBtn.Click += (s, ev) => { StopBot(null, null); RebuildControlPanel(); };
+                    controlPanel.Controls.Add(stopBtn);
+                }
+                else if (botStarting)
+                {
+                    var startingBtn = MakeDarkButton(L("Starting...", "시작 중..."), 25, y, footerButtonWidth, 36, BgPanel, FgDimGray);
+                    startingBtn.Enabled = false;
+                    controlPanel.Controls.Add(startingBtn);
+                }
+                else
+                {
+                    var startBtn = MakeDarkButton(L("Start Bot", "봇 시작"), 25, y, footerButtonWidth, 36, Color.FromArgb(63, 111, 176), FgWhite);
+                    startBtn.Click += (s, ev) => { StartBot(null, null); };
+                    controlPanel.Controls.Add(startBtn);
+                }
+            }
+
+            int settingsLeft = hasEnv ? 25 + footerButtonWidth + 10 : 25;
+            int settingsWidth = hasEnv ? footerButtonWidth : btnWidth;
+            var settingsBtn = MakeDarkButton(L("Settings", "설정"), settingsLeft, y, settingsWidth, 36, Color.FromArgb(34, 45, 58), Color.FromArgb(216, 223, 232));
+            settingsBtn.Click += (s, ev) => {
+                OpenSettings(null, null);
+                UpdateStatus();
+                BuildMenu();
+            };
+            controlPanel.Controls.Add(settingsBtn);
+            return;
+        }
+
+        bool simplifiedFooter = true;
+        if (simplifiedFooter)
+        {
+            if (hasEnv)
+            {
+                if (running)
+                {
+                    var stopBtn = MakeDarkButton(L("Stop Bot", "봇 중지"), 25, y, btnWidth, 38, BtnStop, Color.FromArgb(230, 120, 120));
+                    stopBtn.Click += (s, ev) => { StopBot(null, null); RebuildControlPanel(); };
+                    controlPanel.Controls.Add(stopBtn);
+                }
+                else if (botStarting)
+                {
+                    var startingBtn = MakeDarkButton(L("Starting...", "시작 중..."), 25, y, btnWidth, 38, BgPanel, FgDimGray);
+                    startingBtn.Enabled = false;
+                    controlPanel.Controls.Add(startingBtn);
+                }
+                else
+                {
+                    var startBtn = MakeDarkButton(L("Start Bot", "봇 시작"), 25, y, btnWidth, 38, BgButton, FgWhite);
+                    startBtn.Click += (s, ev) => { StartBot(null, null); };
+                    controlPanel.Controls.Add(startBtn);
+                }
+                y += 46;
+            }
+
+            var settingsBtn = MakeDarkButton(L("Settings", "설정"), 25, y, btnWidth, 38, BtnSettings, Color.FromArgb(100, 160, 240));
+            settingsBtn.Click += (s, ev) => {
+                OpenSettings(null, null);
+                UpdateStatus();
+                BuildMenu();
+            };
+            controlPanel.Controls.Add(settingsBtn);
+            y += 46;
+        }
+        else
+        {
         // Bot control buttons
         if (hasEnv)
         {
@@ -7458,6 +8444,8 @@ class CodexBotTray : Form
             folderBtn.Click += (s, ev) => { OpenFolder(null, null); };
             controlPanel.Controls.Add(folderBtn);
             y += 52;
+        }
+
         }
 
         // Separator line

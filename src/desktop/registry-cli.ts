@@ -2,19 +2,27 @@ import "dotenv/config";
 import {
   clearChannelAgent,
   clearSession,
+  clearAgentPromptOverride,
   deleteCustomAgent,
+  getAgentPromptOverride,
   getAllProjects,
   getChannelAgent,
+  getChannelAgentOverrideType,
+  getEffectiveChannelAgentType,
   getCustomAgent,
   getProject,
-  getProjectsByAgentType,
   getSession,
+  getWorkspaceProfile,
+  getWorkspaceProfileForChannel,
   initDatabase,
+  removeAgentTypeFromWorkspaceProfiles,
   registerProject,
   setAutoApprove,
   unregisterProject,
+  upsertAgentPromptOverride,
   upsertChannelAgent,
   upsertCustomAgent,
+  upsertWorkspaceProfile,
 } from "../db/database.js";
 import type { ChannelAgentType } from "../db/types.js";
 import { listAssignableAgentTypes } from "../agents/catalog.js";
@@ -116,7 +124,11 @@ function getDesktopRegistryRows(): DesktopRegistryRow[] {
       project_path: project.project_path,
       auto_approve: project.auto_approve,
       created_at: project.created_at,
-      agent_type: agent?.agent_type ?? null,
+      agent_type: getEffectiveChannelAgentType(project.channel_id),
+      channel_override_agent_type: agent?.agent_type ?? null,
+      workspace_default_agent_type: getWorkspaceProfileForChannel(project.channel_id)?.default_agent_type ?? null,
+      workspace_allowed_agent_types: getWorkspaceProfileForChannel(project.channel_id)?.allowed_agent_types ?? [],
+      effective_agent_type: getEffectiveChannelAgentType(project.channel_id),
       session_id: session?.session_id ?? null,
       status: session?.status ?? null,
       last_activity: session?.last_activity ?? null,
@@ -155,32 +167,42 @@ function parseAgentSelection(value: string | undefined): ChannelAgentType | null
   return normalized as ChannelAgentType;
 }
 
+function parseAllowedAgents(value: string | undefined): ChannelAgentType[] | undefined {
+  if (value === undefined) return undefined;
+
+  return value
+    .split(",")
+    .map((part) => part.trim().toLowerCase())
+    .filter((part) => part.length > 0 && part !== "generic") as ChannelAgentType[];
+}
+
 function connectWorkspace(args: Map<string, string>): RegistryCliPayload {
   const channelId = args.get("channel-id") ?? fail("Missing --channel-id");
   const guildId = args.get("guild-id") ?? fail("Missing --guild-id");
   const projectPath = args.get("project-path") ?? fail("Missing --project-path");
   const requestedAgentType = parseAgentSelection(args.get("agent-type"));
+  const allowedAgents = parseAllowedAgents(args.get("allowed-agents"));
   const freshSession = parseBooleanFlag(args.get("fresh-session"));
 
   const existingProject = getProject(channelId);
-  const existingAgent = getChannelAgent(channelId);
+  const existingAgentOverride = getChannelAgentOverrideType(channelId);
+  const existingWorkspaceProfile = existingProject ? getWorkspaceProfile(existingProject.project_path) : undefined;
   const projectChanged =
     !existingProject ||
     normalizeProjectPathForComparison(existingProject.project_path) !== normalizeProjectPathForComparison(projectPath);
 
-  let agentChanged = false;
+  const previousEffectiveAgentType = existingAgentOverride === "generic"
+    ? null
+    : existingAgentOverride ?? existingWorkspaceProfile?.default_agent_type ?? null;
   registerProject(channelId, projectPath, guildId);
+  upsertWorkspaceProfile(projectPath, {
+    defaultAgentType: requestedAgentType ?? null,
+    allowedAgentTypes: allowedAgents,
+  });
+  clearChannelAgent(channelId);
 
-  if (requestedAgentType !== undefined) {
-    const existingAgentType = existingAgent?.agent_type ?? null;
-    agentChanged = existingAgentType !== requestedAgentType;
-
-    if (requestedAgentType) {
-      upsertChannelAgent(channelId, guildId, requestedAgentType);
-    } else {
-      clearChannelAgent(channelId);
-    }
-  }
+  const nextEffectiveAgentType = requestedAgentType ?? null;
+  const agentChanged = previousEffectiveAgentType !== nextEffectiveAgentType;
 
   const sessionReset = projectChanged || agentChanged || freshSession;
   if (sessionReset) {
@@ -209,9 +231,28 @@ function upsertCustomAgentDefinition(args: Map<string, string>): RegistryCliPayl
   const type = args.get("type") ?? fail("Missing --type");
   const label = args.get("label") ?? fail("Missing --label");
   const description = args.get("description") ?? fail("Missing --description");
+  const prompt = args.get("prompt");
 
-  upsertCustomAgent(type.trim(), label.trim(), description.trim());
+  upsertCustomAgent(type.trim(), label.trim(), description.trim(), prompt?.trim() ?? null);
   return { ok: true };
+}
+
+function upsertModePrompt(args: Map<string, string>): RegistryCliPayload {
+  const type = (args.get("type") ?? fail("Missing --type")).trim();
+  const prompt = args.get("prompt") ?? "";
+  if (!listAssignableAgentTypes().includes(type as ChannelAgentType)) {
+    fail(`Unsupported agent type: ${type}`);
+  }
+
+  const existingPrompt = getAgentPromptOverride(type);
+  const normalizedPrompt = prompt.trim();
+  if (normalizedPrompt.length === 0) {
+    clearAgentPromptOverride(type);
+    return { ok: true, agentChanged: Boolean(existingPrompt) };
+  }
+
+  upsertAgentPromptOverride(type, normalizedPrompt);
+  return { ok: true, agentChanged: existingPrompt?.prompt_text !== normalizedPrompt };
 }
 
 function deleteCustomAgentDefinition(args: Map<string, string>): RegistryCliPayload {
@@ -224,12 +265,16 @@ function deleteCustomAgentDefinition(args: Map<string, string>): RegistryCliPayl
     });
   }
 
-  const attachedProjects = getProjectsByAgentType(type);
+  const attachedProjects = getAllProjects("").filter((project) => getEffectiveChannelAgentType(project.channel_id) === type);
   for (const project of attachedProjects) {
-    clearChannelAgent(project.channel_id);
+    if (getChannelAgentOverrideType(project.channel_id) === type) {
+      clearChannelAgent(project.channel_id);
+    }
     clearSession(project.channel_id);
   }
 
+  removeAgentTypeFromWorkspaceProfiles(type);
+  clearAgentPromptOverride(type);
   deleteCustomAgent(type);
   return { ok: true, clearedChannels: attachedProjects.length };
 }
@@ -240,12 +285,15 @@ function clearAgentType(agentType: string): RegistryCliPayload {
     fail(`Unsupported agent type: ${agentType}`);
   }
 
-  const attachedProjects = getProjectsByAgentType(normalized);
+  const attachedProjects = getAllProjects("").filter((project) => getEffectiveChannelAgentType(project.channel_id) === normalized);
   for (const project of attachedProjects) {
-    clearChannelAgent(project.channel_id);
+    if (getChannelAgentOverrideType(project.channel_id) === normalized) {
+      clearChannelAgent(project.channel_id);
+    }
     clearSession(project.channel_id);
   }
 
+  removeAgentTypeFromWorkspaceProfiles(normalized);
   return { ok: true, clearedChannels: attachedProjects.length };
 }
 
@@ -298,6 +346,8 @@ export function runRegistryCli(argv: string[]): RegistryCliPayload {
       return removeRegistration(args.get("channel-id") ?? fail("Missing --channel-id"));
     case "upsert-custom-agent":
       return upsertCustomAgentDefinition(args);
+    case "upsert-mode-prompt":
+      return upsertModePrompt(args);
     case "delete-custom-agent":
       return deleteCustomAgentDefinition(args);
     case "clear-agent-type":
