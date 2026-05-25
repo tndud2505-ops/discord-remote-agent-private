@@ -19,6 +19,7 @@ import * as statusCmd from "./commands/status.js";
 import * as stopCmd from "./commands/stop.js";
 import * as helpCmd from "./commands/help.js";
 import * as agentCmd from "./commands/agent.js";
+import * as clearChatCmd from "./commands/clear-chat.js";
 import * as purgeCmd from "./commands/purge.js";
 
 const commands = [
@@ -28,6 +29,7 @@ const commands = [
   stopCmd,
   helpCmd,
   agentCmd,
+  clearChatCmd,
   purgeCmd,
 ];
 

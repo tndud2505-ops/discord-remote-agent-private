@@ -36,6 +36,7 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
           "`/agent clear` - clear the channel override and return to the workspace default",
           "`/agent status` - show the workspace default, channel override, and effective mode",
           "`/status` - show all registered channels",
+          "`/clear-chat` - clear recent messages in this channel",
           "`/purge` - clean recent bot messages in this channel",
           "`/stop` - stop the current running Codex turn",
           "`/help` - show this guide",

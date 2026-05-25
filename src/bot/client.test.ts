@@ -23,6 +23,7 @@ describe("Discord command registration", () => {
       "stop",
       "help",
       "agent",
+      "clear-chat",
       "purge",
     ]);
   });

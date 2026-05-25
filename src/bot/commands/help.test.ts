@@ -21,6 +21,7 @@ describe("/help", () => {
 
     expect(fields[0]?.value).toContain("`/agent list` - show the modes this workspace allows");
     expect(fields[0]?.value).toContain("`/agent set type:<autocomplete>` - override this channel mode only");
+    expect(fields[0]?.value).toContain("`/clear-chat` - clear recent messages in this channel");
     expect(fields[1]?.value).toContain("Generic mode is the default for normal repos.");
     expect(fields[1]?.value).toContain("`/agent set` is a channel override, not the global workspace setting.");
     expect(fields[1]?.value).toContain("Use specialized modes only when this workspace really needs them.");

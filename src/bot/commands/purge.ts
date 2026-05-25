@@ -61,10 +61,11 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
   const count = interaction.options.getInteger("count") ?? DEFAULT_PURGE_COUNT;
   const scope = (interaction.options.getString("scope") ?? "bot") as PurgeScope;
   const channel = interaction.channel;
+  const commandLabel = `/${interaction.commandName}`;
 
   if (!channel || channel.isDMBased() || !("messages" in channel) || !("bulkDelete" in channel)) {
     await interaction.editReply({
-      content: L("`/purge` works only in server text channels.", "`/purge` works only in server text channels."),
+      content: L(`\`${commandLabel}\` works only in server text channels.`, `\`${commandLabel}\` works only in server text channels.`),
     });
     return;
   }
@@ -77,8 +78,8 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
   ) {
     await interaction.editReply({
       content: L(
-        "You need the `Manage Messages` permission in this channel to use `/purge`.",
-        "You need the `Manage Messages` permission in this channel to use `/purge`.",
+        `You need the \`Manage Messages\` permission in this channel to use \`${commandLabel}\`.`,
+        `You need the \`Manage Messages\` permission in this channel to use \`${commandLabel}\`.`,
       ),
     });
     return;
@@ -89,8 +90,8 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
   if (!botPerms?.has(PermissionFlagsBits.ManageMessages)) {
     await interaction.editReply({
       content: L(
-        "The bot needs the `Manage Messages` permission in this channel before `/purge` can work.",
-        "The bot needs the `Manage Messages` permission in this channel before `/purge` can work.",
+        `The bot needs the \`Manage Messages\` permission in this channel before \`${commandLabel}\` can work.`,
+        `The bot needs the \`Manage Messages\` permission in this channel before \`${commandLabel}\` can work.`,
       ),
     });
     return;
