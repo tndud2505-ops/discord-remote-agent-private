@@ -8,6 +8,7 @@ import {
   getSession,
   setAutoApprove,
 } from "../db/database.js";
+import { getAgentCatalogEntry } from "../agents/catalog.js";
 import { getDomainGuide, getDomainRuntimeSafety } from "../agents/domain-guides.js";
 import { getAgentProfile } from "../agents/profiles.js";
 import { getConfig } from "../utils/config.js";
@@ -91,9 +92,20 @@ function isDirectKiwoomRealScanCommand(command: string): boolean {
 function buildDiscordControllerPrompt(channelId: string, prompt: string, includeFullGuide: boolean): string {
   const agentType = getChannelAgentType(channelId);
   const profile = agentType ? getAgentProfile(agentType) : null;
+  const agentCatalogEntry = agentType ? getAgentCatalogEntry(agentType) : null;
   const project = getProject(channelId);
   const domainGuide = getDomainGuide(agentType);
   const runtimeSafety = getDomainRuntimeSafety(agentType);
+  const needsGenericOutputGuide = !agentType || agentCatalogEntry?.visibleInPicker === false;
+  const genericOutputGuide = needsGenericOutputGuide
+    ? [
+        "[Generic response shape]",
+        "- Generic mode can still handle research, repo discovery, and comparison requests without a project-specific runtime.",
+        "- When the user asks for recommendations or comparisons, prefer compact ranked lists with one-line why/caution notes.",
+        "- When the user explicitly asks for JSON, return valid JSON that can be copied directly. Avoid wrapping it in markdown unless the user also asks for prose.",
+        "- After list or JSON output, stay conversational and keep follow-up questions in the same thread.",
+      ]
+    : [];
 
   if (!includeFullGuide) {
     return [
@@ -101,6 +113,7 @@ function buildDiscordControllerPrompt(channelId: string, prompt: string, include
       `- Continue the existing ${profile?.label ?? "selected agent"} (${profile?.type ?? "unknown"}) thread for this Discord channel.`,
       "- Keep using request_user_input for risky choices or product decisions that need explicit user approval.",
       ...(runtimeSafety ? ["", "[Discord runtime safety]", runtimeSafety] : []),
+      ...(genericOutputGuide.length > 0 ? ["", ...genericOutputGuide] : []),
       "",
       "[User request]",
       prompt,
@@ -113,10 +126,14 @@ function buildDiscordControllerPrompt(channelId: string, prompt: string, include
     "- Keep approval questions concise and actionable.",
     "- Tool approvals for commands and file changes are handled separately by Discord buttons, so only ask when you need a human product decision.",
     ...(runtimeSafety ? ["", "[Discord runtime safety]", runtimeSafety] : []),
+    ...(genericOutputGuide.length > 0 ? ["", ...genericOutputGuide] : []),
     "",
     "[Channel agent profile]",
     profile ? `- Role: ${profile.label} (${profile.type})` : "- Role: not selected",
     ...(profile?.promptLines.map((line) => `- ${line}`) ?? []),
+    ...(agentCatalogEntry?.entrypointHint
+      ? ["", "[Mode entrypoint hint]", `- Primary command reference: ${agentCatalogEntry.entrypointHint}`]
+      : []),
     ...(project ? ["", "[Registered project]", `- Path: ${project.project_path}`] : []),
     ...(domainGuide ? ["", "[Project-native execution guide]", domainGuide] : []),
     "",

@@ -9,6 +9,7 @@ vi.mock("../db/database.js", () => ({
   getProject: vi.fn(),
   getSession: vi.fn(),
   getChannelAgentType: vi.fn(),
+  getAgentPromptOverride: vi.fn(() => undefined),
   setAutoApprove: vi.fn(),
 }));
 
@@ -299,6 +300,37 @@ describe("SessionManager streaming output", () => {
     clearInterval(stream.heartbeat);
   });
 
+  it("adds generic list and JSON guidance when no visible specialized mode is selected", async () => {
+    const manager = new SessionManager();
+    const channel = {
+      id: "channel-generic",
+      send: vi.fn().mockResolvedValue(createFakeMessage()),
+    } as any;
+
+    vi.mocked(getProject).mockReturnValue({
+      channel_id: "channel-generic",
+      project_path: "C:\\DeVelop\\generic_repo",
+      guild_id: "guild-1",
+      auto_approve: 0,
+      created_at: new Date(0).toISOString(),
+    });
+    vi.mocked(getSession).mockReturnValue(undefined);
+    vi.mocked(getChannelAgentType).mockReturnValue(null as any);
+    vi.mocked(codexAppServer.startThread).mockResolvedValue({ id: "thread-generic" });
+    vi.mocked(codexAppServer.startTurn).mockResolvedValue({ id: "turn-generic" });
+
+    await manager.sendMessage(channel, "find 5 MCP tools and return JSON");
+
+    const prompt = vi.mocked(codexAppServer.startTurn).mock.calls[0][1];
+    expect(prompt).toContain("[Generic response shape]");
+    expect(prompt).toContain("valid JSON");
+    expect(prompt).toContain("ranked lists");
+    expect(prompt).toContain("find 5 MCP tools and return JSON");
+
+    const stream = (manager as any).streamState.get("channel-generic");
+    clearInterval(stream.heartbeat);
+  });
+
   it("uses a compact follow-up prompt when resuming an existing thread", async () => {
     const manager = new SessionManager();
     const channel = {
@@ -374,6 +406,9 @@ describe("SessionManager streaming output", () => {
       "new-thread",
       expect.stringContaining("[Channel agent profile]"),
     );
+    const prompt = vi.mocked(codexAppServer.startTurn).mock.calls[0][1];
+    expect(prompt).toContain("[Mode entrypoint hint]");
+    expect(prompt).toContain("node dist/index.js daily --limit 5 --repeat-days 30 --json");
 
     const stream = (manager as any).streamState.get("channel-fresh");
     clearInterval(stream.heartbeat);

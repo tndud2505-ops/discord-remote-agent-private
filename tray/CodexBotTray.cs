@@ -55,6 +55,25 @@ class CodexBotTray : Form
         }
     }
 
+    private sealed class RuntimeContractSettings
+    {
+        public bool Exists;
+        public string RootDir = ".codex-discord";
+        public string InboxDir = "inbox";
+        public string OutboxDir = "outbox";
+        public string SyncCommandText = "";
+    }
+
+    private sealed class RuntimeContractPreview
+    {
+        public string ContractPath;
+        public string RootPath;
+        public string InboxPendingPath;
+        public string OutboxPendingPath;
+        public string OutboxProcessingPath;
+        public string OutboxSentPath;
+    }
+
     [DllImport("user32.dll", CharSet = CharSet.Auto)]
     private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
     private const int EM_SETCUEBANNER = 0x1501;
@@ -820,6 +839,265 @@ class CodexBotTray : Form
         return bool.TryParse(Convert.ToString(value), out parsed) && parsed;
     }
 
+    private string GetRuntimeContractFilePath(string projectPath)
+    {
+        return Path.Combine(projectPath, ".codex-discord", "discord-transport.json");
+    }
+
+    private RuntimeContractSettings BuildDefaultRuntimeContractSettings()
+    {
+        return new RuntimeContractSettings();
+    }
+
+    private string ReadRuntimeContractCommandText(object rawValue)
+    {
+        if (rawValue == null)
+            return "";
+
+        if (rawValue is string)
+            return Convert.ToString(rawValue).Trim();
+
+        var parts = new List<string>();
+        foreach (object entry in ToObjectArray(rawValue))
+        {
+            string value = Convert.ToString(entry).Trim();
+            if (!string.IsNullOrWhiteSpace(value))
+                parts.Add(value.Contains(" ") ? "\"" + value.Replace("\"", "\\\"") + "\"" : value);
+        }
+        return string.Join(" ", parts.ToArray()).Trim();
+    }
+
+    private RuntimeContractSettings LoadRuntimeContractSettings(string projectPath)
+    {
+        var settings = BuildDefaultRuntimeContractSettings();
+        if (string.IsNullOrWhiteSpace(projectPath))
+            return settings;
+
+        try
+        {
+            string contractPath = GetRuntimeContractFilePath(projectPath);
+            if (!File.Exists(contractPath))
+                return settings;
+
+            var serializer = new JavaScriptSerializer();
+            var payload = serializer.DeserializeObject(File.ReadAllText(contractPath)) as Dictionary<string, object>;
+            if (payload == null)
+                return settings;
+
+            if (Convert.ToString(payload.ContainsKey("version") ? payload["version"] : "") != "1")
+                return settings;
+
+            settings.Exists = true;
+            string rootDir = ReadString(payload, "rootDir");
+            string inboxDir = ReadString(payload, "inboxDir");
+            string outboxDir = ReadString(payload, "outboxDir");
+            settings.RootDir = string.IsNullOrWhiteSpace(rootDir) ? settings.RootDir : rootDir.Trim();
+            settings.InboxDir = string.IsNullOrWhiteSpace(inboxDir) ? settings.InboxDir : inboxDir.Trim();
+            settings.OutboxDir = string.IsNullOrWhiteSpace(outboxDir) ? settings.OutboxDir : outboxDir.Trim();
+            if (payload.ContainsKey("syncCommand"))
+                settings.SyncCommandText = ReadRuntimeContractCommandText(payload["syncCommand"]);
+        }
+        catch { }
+
+        return settings;
+    }
+
+    private string NormalizeRuntimeContractSegment(string value, string fallback)
+    {
+        string normalized = (value ?? "").Trim();
+        return string.IsNullOrWhiteSpace(normalized) ? fallback : normalized.Replace('/', Path.DirectorySeparatorChar);
+    }
+
+    private string ResolveRuntimeContractPath(string basePath, string value, string fallback)
+    {
+        string normalized = NormalizeRuntimeContractSegment(value, fallback);
+        if (Path.IsPathRooted(normalized))
+            return Path.GetFullPath(normalized);
+        return Path.GetFullPath(Path.Combine(basePath, normalized));
+    }
+
+    private RuntimeContractPreview BuildRuntimeContractPreview(string projectPath, RuntimeContractSettings settings)
+    {
+        string rootPath = ResolveRuntimeContractPath(projectPath, settings.RootDir, ".codex-discord");
+        string inboxRoot = ResolveRuntimeContractPath(rootPath, settings.InboxDir, "inbox");
+        string outboxRoot = ResolveRuntimeContractPath(rootPath, settings.OutboxDir, "outbox");
+
+        return new RuntimeContractPreview()
+        {
+            ContractPath = GetRuntimeContractFilePath(projectPath),
+            RootPath = rootPath,
+            InboxPendingPath = Path.Combine(inboxRoot, "pending"),
+            OutboxPendingPath = Path.Combine(outboxRoot, "pending"),
+            OutboxProcessingPath = Path.Combine(outboxRoot, "processing"),
+            OutboxSentPath = Path.Combine(outboxRoot, "sent")
+        };
+    }
+
+    private string BuildRuntimeContractPreviewText(string projectPath, RuntimeContractSettings settings)
+    {
+        if (string.IsNullOrWhiteSpace(projectPath))
+            return "Runtime contract preview: choose a workspace folder first.";
+
+        try
+        {
+            var preview = BuildRuntimeContractPreview(projectPath, settings);
+            var lines = new List<string>();
+            lines.Add("Contract file: " + preview.ContractPath);
+            lines.Add("Root: " + preview.RootPath);
+            lines.Add("Inbox pending: " + preview.InboxPendingPath);
+            lines.Add("Outbox pending: " + preview.OutboxPendingPath);
+            lines.Add("Outbox processing: " + preview.OutboxProcessingPath);
+            lines.Add("Outbox sent: " + preview.OutboxSentPath);
+            if (!string.IsNullOrWhiteSpace(settings.SyncCommandText))
+                lines.Add("Sync command: " + settings.SyncCommandText.Trim());
+            return string.Join(Environment.NewLine, lines.ToArray());
+        }
+        catch (Exception ex)
+        {
+            return "Runtime contract preview error: " + ex.Message;
+        }
+    }
+
+    private bool HasInvalidPathChars(string value)
+    {
+        return !string.IsNullOrWhiteSpace(value) && value.IndexOfAny(Path.GetInvalidPathChars()) >= 0;
+    }
+
+    private string[] SplitRuntimeCommand(string commandText)
+    {
+        var tokens = new List<string>();
+        if (string.IsNullOrWhiteSpace(commandText))
+            return tokens.ToArray();
+
+        bool inQuotes = false;
+        var current = new System.Text.StringBuilder();
+        foreach (char ch in commandText)
+        {
+            if (ch == '"')
+            {
+                inQuotes = !inQuotes;
+                continue;
+            }
+
+            if (char.IsWhiteSpace(ch) && !inQuotes)
+            {
+                if (current.Length > 0)
+                {
+                    tokens.Add(current.ToString());
+                    current.Clear();
+                }
+                continue;
+            }
+
+            current.Append(ch);
+        }
+
+        if (current.Length > 0)
+            tokens.Add(current.ToString());
+
+        return tokens
+            .FindAll((entry) => !string.IsNullOrWhiteSpace(entry))
+            .ConvertAll((entry) => entry.Trim())
+            .ToArray();
+    }
+
+    private bool ValidateRuntimeContractSettings(string projectPath, RuntimeContractSettings settings, out string error)
+    {
+        error = "";
+        if (string.IsNullOrWhiteSpace(projectPath))
+        {
+            error = "Choose a workspace folder first.";
+            return false;
+        }
+
+        if (HasInvalidPathChars(settings.RootDir) || HasInvalidPathChars(settings.InboxDir) || HasInvalidPathChars(settings.OutboxDir))
+        {
+            error = "Runtime contract paths contain invalid characters.";
+            return false;
+        }
+
+        if (!string.IsNullOrWhiteSpace(settings.SyncCommandText))
+        {
+            string[] parts = SplitRuntimeCommand(settings.SyncCommandText);
+            if (parts.Length == 0)
+            {
+                error = "Sync command could not be parsed.";
+                return false;
+            }
+        }
+
+        try
+        {
+            BuildRuntimeContractPreview(projectPath, settings);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+
+    private bool SaveRuntimeContractSettings(string projectPath, RuntimeContractSettings settings, out string error)
+    {
+        if (!ValidateRuntimeContractSettings(projectPath, settings, out error))
+            return false;
+
+        try
+        {
+            var payload = new Dictionary<string, object>();
+            payload["version"] = 1;
+
+            string rootDir = NormalizeRuntimeContractSegment(settings.RootDir, ".codex-discord");
+            string inboxDir = NormalizeRuntimeContractSegment(settings.InboxDir, "inbox");
+            string outboxDir = NormalizeRuntimeContractSegment(settings.OutboxDir, "outbox");
+            if (!string.Equals(rootDir, ".codex-discord", StringComparison.OrdinalIgnoreCase))
+                payload["rootDir"] = rootDir;
+            if (!string.Equals(inboxDir, "inbox", StringComparison.OrdinalIgnoreCase))
+                payload["inboxDir"] = inboxDir;
+            if (!string.Equals(outboxDir, "outbox", StringComparison.OrdinalIgnoreCase))
+                payload["outboxDir"] = outboxDir;
+
+            string[] syncCommand = SplitRuntimeCommand(settings.SyncCommandText);
+            if (syncCommand.Length > 0)
+                payload["syncCommand"] = syncCommand;
+
+            string contractPath = GetRuntimeContractFilePath(projectPath);
+            Directory.CreateDirectory(Path.GetDirectoryName(contractPath));
+            var serializer = new JavaScriptSerializer();
+            File.WriteAllText(contractPath, serializer.Serialize(payload));
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+
+    private bool DeleteRuntimeContract(string projectPath, out string error)
+    {
+        error = "";
+        if (string.IsNullOrWhiteSpace(projectPath))
+        {
+            error = "Choose a workspace folder first.";
+            return false;
+        }
+
+        try
+        {
+            string contractPath = GetRuntimeContractFilePath(projectPath);
+            if (File.Exists(contractPath))
+                File.Delete(contractPath);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+
     private HashSet<string> LoadHiddenAgentTypes()
     {
         var hidden = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -971,6 +1249,25 @@ class CodexBotTray : Form
         if (agentType == "frontend-ui")
             return "Frontend UI";
         return agentType;
+    }
+
+    private bool IsLegacyModeHiddenFromUi(string agentType)
+    {
+        if (string.IsNullOrWhiteSpace(agentType))
+            return false;
+        return string.Equals(agentType, "kiwoom", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(agentType, "image-to-video", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(agentType, "used-market-full", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(agentType, "github-ai-review", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(agentType, "discord-controller", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(agentType, "frontend-ui", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private bool ShouldShowAgentInUi(string agentType)
+    {
+        if (string.IsNullOrWhiteSpace(agentType))
+            return true;
+        return false;
     }
 
     private string BuildSuggestedChannelModeLabel(string selectedAgentType, string recommendedActionType, string recommendedActionAgentType)
@@ -1280,7 +1577,7 @@ class CodexBotTray : Form
         }
 
         if (labels.Count == 0)
-            return L("No specialized modes selected. This link will stay in the default work mode.", "추가 모드를 고르지 않았습니다. 이 채널은 기본 작업으로 동작합니다.");
+            return L("No extra modes selected. This link will stay in the default work mode.", "추가 모드를 고르지 않았습니다. 이 채널은 기본 작업으로 동작합니다.");
 
         return L("Allowed here: ", "이 채널에서 허용: ") + string.Join(", ", labels.ToArray());
     }
@@ -1306,7 +1603,7 @@ class CodexBotTray : Form
             Top = 16,
             Width = 372,
             Height = 36,
-            Text = L("Pick the specialized modes this channel is allowed to switch into. Leave everything unchecked to keep the default work mode only.", "이 채널에서 고를 수 있는 특수 모드를 선택하세요. 전부 비우면 기본 작업만 사용합니다."),
+            Text = L("Pick the extra modes this channel is allowed to switch into. Leave everything unchecked to keep the default work mode only.", "이 채널에서 고를 수 있는 특수 모드를 선택하세요. 전부 비우면 기본 작업만 사용합니다."),
             Font = UiFont(8.4f),
             ForeColor = FgGray,
             BackColor = Color.Transparent
@@ -1330,7 +1627,7 @@ class CodexBotTray : Form
         foreach (var agent in ReadSupportedAgents())
         {
             string type = ReadString(agent, "type");
-            if (string.IsNullOrWhiteSpace(type))
+            if (string.IsNullOrWhiteSpace(type) || !ShouldShowAgentInUi(type))
                 continue;
             int index = list.Items.Add(new ModeChoice(FriendlyAgentPickerLabel(type), type));
             if (selected.Contains(type))
@@ -1392,24 +1689,20 @@ class CodexBotTray : Form
             foreach (var agent in supportedAgents)
             {
                 string type = ReadString(agent, "type");
-                if (string.IsNullOrWhiteSpace(type)) continue;
+                if (string.IsNullOrWhiteSpace(type) || !ShouldShowAgentInUi(type)) continue;
                 if (allowed != null && allowed.Count > 0 && !allowed.Contains(type)) continue;
                 choices.Add(new ModeChoice(FriendlyAgentPickerLabel(type), type));
             }
             return choices.ToArray();
         }
 
-        if ((allowed == null || allowed.Count == 0 || allowed.Contains("kiwoom")) && !IsAgentHidden("kiwoom"))
+        if ((allowed == null || allowed.Count == 0 || allowed.Contains("kiwoom")) && ShouldShowAgentInUi("kiwoom"))
             choices.Add(new ModeChoice(FriendlyAgentPickerLabel("kiwoom"), "kiwoom"));
-        if ((allowed == null || allowed.Count == 0 || allowed.Contains("image-to-video")) && !IsAgentHidden("image-to-video"))
+        if ((allowed == null || allowed.Count == 0 || allowed.Contains("image-to-video")) && ShouldShowAgentInUi("image-to-video"))
             choices.Add(new ModeChoice(FriendlyAgentPickerLabel("image-to-video"), "image-to-video"));
-        if ((allowed == null || allowed.Count == 0 || allowed.Contains("used-market-full")) && !IsAgentHidden("used-market-full"))
-            choices.Add(new ModeChoice(FriendlyAgentPickerLabel("used-market-full"), "used-market-full"));
-        if ((allowed == null || allowed.Count == 0 || allowed.Contains("github-ai-review")) && !IsAgentHidden("github-ai-review"))
-            choices.Add(new ModeChoice(FriendlyAgentPickerLabel("github-ai-review"), "github-ai-review"));
-        if ((allowed == null || allowed.Count == 0 || allowed.Contains("discord-controller")) && !IsAgentHidden("discord-controller"))
+        if ((allowed == null || allowed.Count == 0 || allowed.Contains("discord-controller")) && ShouldShowAgentInUi("discord-controller"))
             choices.Add(new ModeChoice(FriendlyAgentPickerLabel("discord-controller"), "discord-controller"));
-        if ((allowed == null || allowed.Count == 0 || allowed.Contains("frontend-ui")) && !IsAgentHidden("frontend-ui"))
+        if ((allowed == null || allowed.Count == 0 || allowed.Contains("frontend-ui")) && ShouldShowAgentInUi("frontend-ui"))
             choices.Add(new ModeChoice(FriendlyAgentPickerLabel("frontend-ui"), "frontend-ui"));
         return choices.ToArray();
     }
@@ -1578,7 +1871,7 @@ class CodexBotTray : Form
         if (readinessLevel == "guided")
             return "Picker changes Assigned mode only. Guided describes the repo, not the picker. Leave Generic selected unless the repo later grows a real project-native runtime.";
         if (readinessLevel == "native-control-plane")
-            return "Picker changes Assigned mode only. Native control plane describes the repo; specialized modes are only for channels that should follow that runtime.";
+            return "Picker changes Assigned mode only. Native control plane describes the repo; extra modes are only for channels that should follow that runtime.";
         return "Picker changes Assigned mode only. Keep Generic for normal repos with no custom runtime.";
     }
 
@@ -1942,7 +2235,7 @@ class CodexBotTray : Form
             if (success)
             {
                 MessageBox.Show(
-                    L("Custom agent saved. It is now available in the mode picker and `/agent set`.", "사용자 에이전트를 저장했습니다. 이제 모드 선택기와 `/agent set`에 바로 나타납니다."),
+                    L("Custom agent saved. Discord still stays Generic-first, but the definition is preserved in the registry.", "사용자 에이전트를 저장했습니다. Discord는 계속 Generic 우선으로 동작하지만 정의는 레지스트리에 보존됩니다."),
                     L("Add Mode Preset", "모드 프리셋 추가"),
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Information
@@ -1979,7 +2272,7 @@ class CodexBotTray : Form
         openConnectBtn.Height = 30;
 
         body.Text = L(
-            "Use specialized modes only when a channel should follow that workspace behavior.",
+            "Use extra modes only when a channel should follow that workspace behavior.",
             "특수 모드는 해당 채널이 그 워크스페이스 동작을 따라야 할 때만 사용하세요."
         );
         body.Left = 16;
@@ -2397,7 +2690,7 @@ class CodexBotTray : Form
 
         panel.Controls.Add(new Label()
         {
-            Text = L("Optional Specialized Modes", "선택 가능한 추가 모드"),
+            Text = L("Optional Extra Modes", "선택 가능한 추가 모드"),
             Left = 16, Top = 0, Width = 0, Height = 14,
             Font = UiFont(8.2f, FontStyle.Bold),
             ForeColor = FgDimGray, BackColor = BgPanel
@@ -2412,7 +2705,7 @@ class CodexBotTray : Form
             Font = DataFont(9.0f)
         };
         allowedBox.HandleCreated += (s, e) => {
-            SendMessage(((TextBox)s).Handle, EM_SETCUEBANNER, IntPtr.Zero, "github-ai-review,git-issue-research");
+            SendMessage(((TextBox)s).Handle, EM_SETCUEBANNER, IntPtr.Zero, "kiwoom,frontend-ui");
         };
         panel.Controls.Add(allowedBox);
         allowedBox.ReadOnly = true;
@@ -2427,7 +2720,7 @@ class CodexBotTray : Form
             BgButton,
             FgWhite
         );
-        chooseModesBtn.Text = L("Pick Modes", "모드 선택");
+        chooseModesBtn.Text = L("Pick Extra Modes", "모드 선택");
         chooseModesBtn.Click += (s, e) => {
             var selectedModeChoice = modeCombo.SelectedItem as ModeChoice;
             string selectedModeValue = selectedModeChoice == null ? "" : selectedModeChoice.Value;
@@ -3100,6 +3393,474 @@ class CodexBotTray : Form
         panel.Controls.Add(new Label() { Left = 16, Top = compact ? top + 72 : top + 48, Width = btnWidth - 32, Height = 1, BackColor = SepColor });
     }
 
+    private void AddMinimalProjectCommandRow(Panel panel, int btnWidth, int top, RegistrationChoice registration, Dictionary<string, object> command)
+    {
+        bool compact = btnWidth < 860;
+        int actionWidth = 88;
+        int actionLeft = btnWidth - actionWidth - 16;
+        int contentLeft = 16;
+        int contentWidth = btnWidth - actionWidth - 46;
+        int runTop = top + 8;
+        int editTop = top + 34;
+        int deleteTop = top + 60;
+
+        string commandId = ReadString(command, "id");
+        string label = ReadString(command, "label");
+        string description = DescribeProjectCommand(command);
+        int fieldCount = ToObjectArray(command.ContainsKey("fields") ? command["fields"] : null).Length;
+
+        panel.Controls.Add(new Label()
+        {
+            Text = commandId,
+            Left = contentLeft,
+            Top = top + 2,
+            Width = contentWidth,
+            Height = 16,
+            Font = DataFont(8.8f, FontStyle.Bold),
+            ForeColor = Color.FromArgb(185, 215, 255),
+            BackColor = Color.Transparent,
+            AutoEllipsis = true
+        });
+
+        panel.Controls.Add(new Label()
+        {
+            Text = string.IsNullOrWhiteSpace(label) ? commandId : label,
+            Left = contentLeft,
+            Top = top + 22,
+            Width = contentWidth,
+            Height = 18,
+            Font = UiFont(9.6f, FontStyle.Bold),
+            ForeColor = FgWhite,
+            BackColor = Color.Transparent,
+            AutoEllipsis = true
+        });
+
+        panel.Controls.Add(new Label()
+        {
+            Text = string.IsNullOrWhiteSpace(description)
+                ? (fieldCount == 1 ? L("1 input field", "입력 필드 1개") : fieldCount + L(" input fields", "개 입력 필드"))
+                : description,
+            Left = contentLeft,
+            Top = compact ? top + 44 : top + 42,
+            Width = contentWidth,
+            Height = compact ? 28 : 18,
+            Font = UiFont(8.2f),
+            ForeColor = FgGray,
+            BackColor = Color.Transparent,
+            AutoEllipsis = true
+        });
+
+        var runBtn = MakeDarkButton(L("Run", "실행"), actionLeft, runTop, actionWidth, 22, AccentBlue, Color.White);
+        runBtn.Font = UiFont(7.8f, FontStyle.Bold);
+        runBtn.Click += (s, e) => { OpenProjectCommandRunDialog(registration, command); };
+        panel.Controls.Add(runBtn);
+
+        var editBtn = MakeDarkButton(L("Edit", "편집"), actionLeft, editTop, actionWidth, 22, Color.FromArgb(32, 35, 41), FgWhite);
+        editBtn.Font = UiFont(7.8f, FontStyle.Bold);
+        editBtn.Click += (s, e) => {
+            if (OpenProjectCommandEditorDialog(registration, command))
+                RebuildControlPanel();
+        };
+        panel.Controls.Add(editBtn);
+
+        var deleteBtn = MakeDarkButton(L("Delete", "삭제"), actionLeft, deleteTop, actionWidth, 22, BtnStop, DangerText);
+        deleteBtn.Font = UiFont(7.8f, FontStyle.Bold);
+        deleteBtn.Click += (s, e) => {
+            var confirm = MessageBox.Show(
+                L("Delete this project command?\n\nThe workspace will stop exposing it immediately.", "이 프로젝트 명령을 삭제할까요?\n\n워크스페이스에서 즉시 보이지 않게 됩니다."),
+                L("Delete Command", "명령 삭제"),
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning
+            );
+            if (confirm == DialogResult.Yes && RunRegistryAction("commands-delete", "--channel-id", registration.ChannelId, "--id", commandId))
+                RebuildControlPanel();
+        };
+        panel.Controls.Add(deleteBtn);
+
+        panel.Controls.Add(new Label() { Left = 16, Top = top + 88, Width = btnWidth - 32, Height = 1, BackColor = SepColor });
+    }
+
+    private Dictionary<string, object> BuildProjectCommandFieldTemplate(string name, string type, bool required, string description, params string[] options)
+    {
+        var field = new Dictionary<string, object>();
+        field["name"] = name;
+        field["type"] = type;
+        field["required"] = required;
+        if (!string.IsNullOrWhiteSpace(description))
+            field["description"] = description;
+        if (options != null && options.Length > 0)
+            field["options"] = options;
+        return field;
+    }
+
+    private Dictionary<string, object> BuildProjectCommandTemplate(string id, string label, string description, params Dictionary<string, object>[] fields)
+    {
+        var command = new Dictionary<string, object>();
+        command["id"] = id;
+        command["label"] = label;
+        if (!string.IsNullOrWhiteSpace(description))
+            command["description"] = description;
+        command["fields"] = fields ?? new Dictionary<string, object>[0];
+        return command;
+    }
+
+    private List<Dictionary<string, object>> BuildStarterProjectCommandTemplates()
+    {
+        return new List<Dictionary<string, object>>()
+        {
+            BuildProjectCommandTemplate(
+                "runtime.status",
+                "Runtime Status",
+                "Ask the project runtime for its current health, worker, or queue status.",
+                new Dictionary<string, object>[0]
+            ),
+            BuildProjectCommandTemplate(
+                "build.run",
+                "Build Run",
+                "Kick off a project build with optional target and clean flags.",
+                BuildProjectCommandFieldTemplate("target", "string", false, "Build profile, package, or script name"),
+                BuildProjectCommandFieldTemplate("clean", "boolean", false, "Run a clean build first")
+            ),
+            BuildProjectCommandTemplate(
+                "watch.add",
+                "Watch Add",
+                "Create a reusable watch rule for alerts, market checks, or saved searches.",
+                BuildProjectCommandFieldTemplate("query", "string", true, "Keyword, ticker, or search text"),
+                BuildProjectCommandFieldTemplate("category", "choice", false, "Pick a watch bucket", "general", "gpu", "cpu", "market"),
+                BuildProjectCommandFieldTemplate("maxPrice", "number", false, "Optional upper price limit")
+            )
+        };
+    }
+
+    private string DescribeProjectCommand(Dictionary<string, object> command)
+    {
+        if (command == null)
+            return "";
+
+        string description = ReadString(command, "description");
+        if (!string.IsNullOrWhiteSpace(description))
+            return description;
+
+        int fieldCount = ToObjectArray(command.ContainsKey("fields") ? command["fields"] : null).Length;
+        if (fieldCount <= 0)
+            return L("Runs with no input fields.", "입력 필드 없이 바로 실행됩니다.");
+        if (fieldCount == 1)
+            return L("1 input field", "입력 필드 1개");
+        return fieldCount + L(" input fields", "개의 입력 필드");
+    }
+
+    private void AddStarterProjectCommandRow(Panel panel, int btnWidth, int top, RegistrationChoice registration, Dictionary<string, object> command)
+    {
+        int actionWidth = 108;
+        int actionLeft = btnWidth - actionWidth - 16;
+        int contentLeft = 16;
+        int contentWidth = btnWidth - actionWidth - 46;
+
+        string commandId = ReadString(command, "id");
+        string label = ReadString(command, "label");
+        string description = DescribeProjectCommand(command);
+
+        panel.Controls.Add(new Label()
+        {
+            Text = commandId,
+            Left = contentLeft,
+            Top = top + 2,
+            Width = contentWidth,
+            Height = 16,
+            Font = DataFont(8.8f, FontStyle.Bold),
+            ForeColor = Color.FromArgb(185, 215, 255),
+            BackColor = Color.Transparent,
+            AutoEllipsis = true
+        });
+
+        panel.Controls.Add(new Label()
+        {
+            Text = string.IsNullOrWhiteSpace(label) ? commandId : label,
+            Left = contentLeft,
+            Top = top + 22,
+            Width = contentWidth,
+            Height = 18,
+            Font = UiFont(9.6f, FontStyle.Bold),
+            ForeColor = FgWhite,
+            BackColor = Color.Transparent,
+            AutoEllipsis = true
+        });
+
+        panel.Controls.Add(new Label()
+        {
+            Text = description,
+            Left = contentLeft,
+            Top = top + 44,
+            Width = contentWidth,
+            Height = 30,
+            Font = UiFont(8.2f),
+            ForeColor = FgGray,
+            BackColor = Color.Transparent
+        });
+
+        var useBtn = MakeDarkButton(L("Use Template", "템플릿 사용"), actionLeft, top + 22, actionWidth, 28, Color.FromArgb(32, 35, 41), FgWhite);
+        useBtn.Font = UiFont(7.8f, FontStyle.Bold);
+        useBtn.Click += (s, e) => {
+            if (OpenProjectCommandEditorDialog(registration, command, true))
+                RebuildControlPanel();
+        };
+        panel.Controls.Add(useBtn);
+
+        panel.Controls.Add(new Label()
+        {
+            Text = L("Prefills the editor so you can rename or trim fields before saving.", "에디터를 미리 채워주고, 저장 전에 ID나 필드를 다듬을 수 있습니다."),
+            Left = actionLeft - 10,
+            Top = top + 54,
+            Width = actionWidth + 10,
+            Height = 24,
+            Font = UiFont(7.3f),
+            ForeColor = FgDimGray,
+            BackColor = Color.Transparent,
+            TextAlign = ContentAlignment.TopRight
+        });
+
+        panel.Controls.Add(new Label() { Left = 16, Top = top + 84, Width = btnWidth - 32, Height = 1, BackColor = SepColor });
+    }
+
+    private int AddMinimalCommandCatalogPanel(int y, int btnWidth)
+    {
+        var registrationChoices = new List<RegistrationChoice>();
+        foreach (var choice in BuildRegistrationChoices(""))
+        {
+            if (!string.IsNullOrWhiteSpace(choice.ChannelId))
+                registrationChoices.Add(choice);
+        }
+
+        RegistrationChoice selectedRegistration = null;
+        foreach (var choice in registrationChoices)
+        {
+            if (string.Equals(choice.ChannelId, selectedRegistryChannelId, StringComparison.OrdinalIgnoreCase))
+            {
+                selectedRegistration = choice;
+                break;
+            }
+        }
+        if (selectedRegistration == null && registrationChoices.Count > 0)
+        {
+            selectedRegistration = registrationChoices[0];
+            selectedRegistryChannelId = selectedRegistration.ChannelId;
+        }
+
+        Dictionary<string, object> payload = selectedRegistration == null ? null : LoadProjectCommandsPayload(selectedRegistration.ChannelId);
+        Dictionary<string, object> manifest = payload == null ? null : ToDictionary(payload.ContainsKey("manifest") ? payload["manifest"] : null);
+        object[] commands = manifest == null ? new object[0] : ToObjectArray(manifest.ContainsKey("commands") ? manifest["commands"] : null);
+        List<Dictionary<string, object>> starterTemplates = BuildStarterProjectCommandTemplates();
+        int rowHeight = 90;
+        int starterRowHeight = 86;
+        int commandsListHeight = commands.Length == 0 ? 40 : commands.Length * rowHeight;
+        int starterListHeight = starterTemplates.Count * starterRowHeight;
+        int panelHeight = selectedRegistration == null ? 220 : 362 + starterListHeight + commandsListHeight;
+
+        var panel = new Panel() { Left = 25, Top = y, Width = btnWidth, Height = panelHeight, BackColor = BgPanel };
+        using (var path = RoundedRect(new Rectangle(0, 0, btnWidth, panelHeight), 8))
+            panel.Region = new Region(path);
+
+        panel.Controls.Add(new Label()
+        {
+            Text = L("Commands", "명령"),
+            Left = 16, Top = 14, Width = btnWidth - 32, Height = 22,
+            Font = UiFont(14f, FontStyle.Bold),
+            ForeColor = FgWhite, BackColor = Color.Transparent
+        });
+
+        panel.Controls.Add(new Label()
+        {
+            Text = L("Add project commands and run them without raw JSON.", "프로젝트 명령을 추가하고 raw JSON 없이 실행합니다."),
+            Left = 16, Top = 40, Width = btnWidth - 32, Height = 16,
+            Font = UiFont(8.4f),
+            ForeColor = FgGray, BackColor = Color.Transparent
+        });
+
+        panel.Controls.Add(new Label() { Left = 16, Top = 62, Width = btnWidth - 32, Height = 1, BackColor = SepColor });
+
+        panel.Controls.Add(new Label()
+        {
+            Text = L("Registered Channel", "등록된 채널"),
+            Left = 16, Top = 78, Width = 180, Height = 14,
+            Font = UiFont(8.2f, FontStyle.Bold),
+            ForeColor = FgDimGray, BackColor = Color.Transparent
+        });
+
+        var existingCombo = new ComboBox()
+        {
+            Left = 16, Top = 96, Width = btnWidth - 32, Height = 30,
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            BackColor = BgDark,
+            ForeColor = Color.White,
+            Font = UiFont(9.4f)
+        };
+        foreach (var choice in registrationChoices)
+            existingCombo.Items.Add(choice);
+        if (selectedRegistration != null)
+        {
+            for (int i = 0; i < existingCombo.Items.Count; i++)
+            {
+                var choice = existingCombo.Items[i] as RegistrationChoice;
+                if (choice != null && string.Equals(choice.ChannelId, selectedRegistration.ChannelId, StringComparison.OrdinalIgnoreCase))
+                {
+                    existingCombo.SelectedIndex = i;
+                    break;
+                }
+            }
+        }
+        existingCombo.SelectedIndexChanged += (s, e) => {
+            var choice = existingCombo.SelectedItem as RegistrationChoice;
+            selectedRegistryChannelId = choice == null ? "" : choice.ChannelId;
+            RebuildControlPanel();
+        };
+        panel.Controls.Add(existingCombo);
+
+        if (selectedRegistration == null)
+        {
+            panel.Controls.Add(new Label()
+            {
+                Text = L("Register a workspace first, then come back here to add commands.", "먼저 워크스페이스를 연결한 뒤 여기서 명령을 추가하세요."),
+                Left = 16,
+                Top = 144,
+                Width = btnWidth - 32,
+                Height = 18,
+                Font = UiFont(8.6f),
+                ForeColor = FgGray,
+                BackColor = Color.Transparent
+            });
+
+            var openConnectBtn = MakeDarkButton(L("Open Connect", "연결 열기"), btnWidth - 128, panelHeight - 48, 112, 32, AccentBlue, Color.White);
+            openConnectBtn.Click += (s, e) => {
+                activeControlPanelTab = "connect";
+                RebuildControlPanel();
+            };
+            panel.Controls.Add(openConnectBtn);
+            controlPanel.Controls.Add(panel);
+            return y + panelHeight + 10;
+        }
+
+        panel.Controls.Add(new Label()
+        {
+            Text = selectedRegistration.ProjectPath,
+            Left = 16,
+            Top = 136,
+            Width = btnWidth - 32,
+            Height = 16,
+            Font = DataFont(8.4f, FontStyle.Bold),
+            ForeColor = Color.FromArgb(185, 215, 255),
+            BackColor = Color.Transparent,
+            AutoEllipsis = true
+        });
+
+        panel.Controls.Add(new Label()
+        {
+            Text = L("Commands live in `.codex-discord\\\\commands.json`. Running one sends a fixed `command` payload and waits for a `result` back from the project.", "명령은 `.codex-discord\\\\commands.json`에 저장됩니다. 실행하면 고정 `command` payload가 전달되고 프로젝트의 `result` 응답을 기다립니다."),
+            Left = 16,
+            Top = 156,
+            Width = btnWidth - 32,
+            Height = 32,
+            Font = UiFont(8.0f),
+            ForeColor = FgGray,
+            BackColor = Color.Transparent
+        });
+
+        int starterTop = 194;
+        panel.Controls.Add(new Label()
+        {
+            Text = L("Starter Templates", "기본 템플릿"),
+            Left = 16,
+            Top = starterTop,
+            Width = btnWidth - 32,
+            Height = 16,
+            Font = UiFont(8.8f, FontStyle.Bold),
+            ForeColor = FgDimGray,
+            BackColor = Color.Transparent
+        });
+
+        panel.Controls.Add(new Label()
+        {
+            Text = L("Pick one to avoid starting from a blank command. You can still rename the id or delete fields before saving.", "빈 명령부터 만들지 않도록 먼저 시작점을 보여줍니다. 저장 전에 ID를 바꾸거나 필드를 지워도 됩니다."),
+            Left = 16,
+            Top = starterTop + 18,
+            Width = btnWidth - 32,
+            Height = 32,
+            Font = UiFont(8.0f),
+            ForeColor = FgGray,
+            BackColor = Color.Transparent
+        });
+
+        int starterRowTop = starterTop + 54;
+        foreach (Dictionary<string, object> template in starterTemplates)
+        {
+            AddStarterProjectCommandRow(panel, btnWidth, starterRowTop, selectedRegistration, template);
+            starterRowTop += starterRowHeight;
+        }
+
+        int commandsTop = starterRowTop + 8;
+        panel.Controls.Add(new Label()
+        {
+            Text = L("Project Commands", "프로젝트 명령"),
+            Left = 16,
+            Top = commandsTop,
+            Width = btnWidth - 32,
+            Height = 16,
+            Font = UiFont(8.8f, FontStyle.Bold),
+            ForeColor = FgDimGray,
+            BackColor = Color.Transparent
+        });
+
+        panel.Controls.Add(new Label()
+        {
+            Text = L("Saved commands are written to `.codex-discord\\\\commands.json` for this workspace.", "저장한 명령은 이 워크스페이스의 `.codex-discord\\\\commands.json`에 기록됩니다."),
+            Left = 16,
+            Top = commandsTop + 18,
+            Width = btnWidth - 32,
+            Height = 18,
+            Font = UiFont(8.0f),
+            ForeColor = FgGray,
+            BackColor = Color.Transparent
+        });
+
+        int listTop = commandsTop + 40;
+        if (commands.Length == 0)
+        {
+            panel.Controls.Add(new Label()
+            {
+                Text = L("No commands yet. Add one below to create this project's structured interface.", "아직 명령이 없습니다. 아래에서 추가해 이 프로젝트의 정형 인터페이스를 만드세요."),
+                Left = 16,
+                Top = listTop + 4,
+                Width = btnWidth - 32,
+                Height = 18,
+                Font = UiFont(8.6f),
+                ForeColor = FgGray,
+                BackColor = Color.Transparent
+            });
+        }
+        else
+        {
+            int rowTop = listTop;
+            foreach (object commandObj in commands)
+            {
+                var command = ToDictionary(commandObj);
+                if (command == null)
+                    continue;
+
+                AddMinimalProjectCommandRow(panel, btnWidth, rowTop, selectedRegistration, command);
+                rowTop += rowHeight;
+            }
+        }
+
+        var addCommandBtn = MakeDarkButton(L("Add Command", "명령 추가"), btnWidth - 132, panelHeight - 48, 116, 32, AccentBlue, Color.White);
+        addCommandBtn.Click += (s, e) => {
+            if (OpenProjectCommandEditorDialog(selectedRegistration, null))
+                RebuildControlPanel();
+        };
+        panel.Controls.Add(addCommandBtn);
+
+        controlPanel.Controls.Add(panel);
+        return y + panelHeight + 10;
+    }
+
     private int AddMinimalWorkspaceConnectPanel(int y, int btnWidth)
     {
         bool compact = btnWidth < 860;
@@ -3264,7 +4025,7 @@ class CodexBotTray : Form
             Font = UiFont(8.2f, FontStyle.Bold),
             ForeColor = FgDimGray, BackColor = Color.Transparent
         });
-        ((Label)panel.Controls[panel.Controls.Count - 1]).Text = L("Optional Specialized Modes", "선택 가능한 추가 모드");
+        ((Label)panel.Controls[panel.Controls.Count - 1]).Text = L("Optional Extra Modes", "선택 가능한 추가 모드");
         var allowedBox = new TextBox()
         {
             Left = 16, Top = allowedFieldTop, Width = compact ? fieldWidth : fieldWidth - 128, Height = 30,
@@ -3274,13 +4035,13 @@ class CodexBotTray : Form
             Font = DataFont(9.0f)
         };
         allowedBox.HandleCreated += (s, e) => {
-            SendMessage(((TextBox)s).Handle, EM_SETCUEBANNER, IntPtr.Zero, "github-ai-review,git-issue-research");
+            SendMessage(((TextBox)s).Handle, EM_SETCUEBANNER, IntPtr.Zero, "kiwoom,frontend-ui");
         };
         panel.Controls.Add(allowedBox);
         allowedBox.ReadOnly = true;
         panel.Controls.Add(new Label()
         {
-            Text = L("Optional Specialized Modes", "선택 가능한 추가 모드"),
+            Text = L("Optional Extra Modes", "선택 가능한 추가 모드"),
             Left = 16, Top = allowedTop, Width = fieldWidth, Height = 14,
             Font = UiFont(8.2f, FontStyle.Bold),
             ForeColor = FgDimGray, BackColor = BgPanel
@@ -3295,7 +4056,7 @@ class CodexBotTray : Form
             BgButton,
             FgWhite
         );
-        chooseModesBtn.Text = L("Pick Modes", "모드 선택");
+        chooseModesBtn.Text = L("Pick Extra Modes", "모드 선택");
         chooseModesBtn.Click += (s, e) => {
             var selectedModeChoice = modeCombo.SelectedItem as ModeChoice;
             string selectedModeValue = selectedModeChoice == null ? "" : selectedModeChoice.Value;
@@ -3413,6 +4174,892 @@ class CodexBotTray : Form
 
         controlPanel.Controls.Add(panel);
         return y + panelHeight + 10;
+    }
+
+    private int AddMinimalWorkspaceConnectPanelV2(int y, int btnWidth)
+    {
+        bool compact = btnWidth < 860;
+        int fieldWidth = btnWidth - 32;
+        int folderFieldWidth = compact ? fieldWidth : btnWidth - 144;
+        int folderButtonLeft = compact ? 16 : btnWidth - 120;
+        int folderButtonTop = compact ? 252 : 200;
+        int folderButtonWidth = compact ? fieldWidth : 104;
+        int agentTop = compact ? 294 : 236;
+        int agentFieldTop = compact ? 312 : 254;
+        int agentWidth = compact ? fieldWidth : 220;
+        int freshTop = compact ? 350 : 256;
+        int freshLeft = compact ? 16 : 252;
+        int freshWidth = compact ? fieldWidth : btnWidth - 276;
+        int allowedTop = compact ? 382 : 292;
+        int allowedFieldTop = compact ? 400 : 310;
+        int runtimeHeadingTop = compact ? 482 : 354;
+        int runtimeCheckTop = compact ? 500 : 372;
+        int runtimeStatusTop = compact ? 524 : 396;
+        int runtimePanelTop = compact ? 566 : 440;
+        int runtimePanelHeight = btnWidth < 700 ? 352 : 316;
+        int saveWidth = compact ? fieldWidth : 180;
+        int removeWidth = compact ? fieldWidth : 132;
+        int saveLeft = compact ? 16 : btnWidth - 196;
+        int removeLeft = compact ? 16 : btnWidth - (saveWidth + removeWidth + 26);
+        int panelHeight = compact ? 670 : 496;
+        var panel = new Panel() { Left = 25, Top = y, Width = btnWidth, Height = panelHeight, BackColor = BgPanel };
+        using (var path = RoundedRect(new Rectangle(0, 0, btnWidth, panelHeight), 8))
+            panel.Region = new Region(path);
+
+        panel.Controls.Add(new Label()
+        {
+            Text = L("Link Channel", "채널 연결"),
+            Left = 16,
+            Top = 14,
+            Width = btnWidth - 32,
+            Height = 22,
+            Font = UiFont(14f, FontStyle.Bold),
+            ForeColor = FgWhite,
+            BackColor = Color.Transparent
+        });
+
+        panel.Controls.Add(new Label()
+        {
+            Text = L(
+                "Save the channel link first. Generic mode already handles normal chat, ranked lists, and JSON answers. Turn on runtime contract only when the project already reads inbox/outbox JSON itself.",
+                "먼저 채널 연결을 저장하세요. 프로젝트가 inbox/outbox JSON을 직접 읽을 때만 runtime contract를 켜세요."
+            ),
+            Left = 16,
+            Top = 40,
+            Width = btnWidth - 32,
+            Height = compact ? 34 : 18,
+            Font = UiFont(8.4f),
+            ForeColor = FgGray,
+            BackColor = Color.Transparent
+        });
+
+        var env = LoadEnv();
+        string defaultGuildId = "";
+        env.TryGetValue("DISCORD_GUILD_ID", out defaultGuildId);
+        string defaultBaseDir = "";
+        env.TryGetValue("BASE_PROJECT_DIR", out defaultBaseDir);
+        string currentGuildId = defaultGuildId ?? "";
+        string allowedModesCsv = "";
+        bool suppressContractFieldEvents = false;
+        var contractSettings = BuildDefaultRuntimeContractSettings();
+        Action loadContractFromWorkspace = null;
+
+        panel.Controls.Add(new Label()
+        {
+            Text = L("Saved Link", "저장된 연결"),
+            Left = 16,
+            Top = 84,
+            Width = 180,
+            Height = 14,
+            Font = UiFont(8.2f, FontStyle.Bold),
+            ForeColor = FgDimGray,
+            BackColor = Color.Transparent
+        });
+
+        var existingCombo = new ComboBox()
+        {
+            Left = 16,
+            Top = 102,
+            Width = fieldWidth,
+            Height = 28,
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            BackColor = BgDark,
+            ForeColor = Color.White,
+            Font = UiFont(9.4f)
+        };
+        foreach (var choice in BuildRegistrationChoices(defaultGuildId))
+            existingCombo.Items.Add(choice);
+        if (existingCombo.Items.Count > 0)
+            existingCombo.SelectedIndex = 0;
+        panel.Controls.Add(existingCombo);
+
+        panel.Controls.Add(new Label()
+        {
+            Text = L("Discord Channel ID", "디스코드 채널 ID"),
+            Left = 16,
+            Top = 142,
+            Width = 160,
+            Height = 14,
+            Font = UiFont(8.2f, FontStyle.Bold),
+            ForeColor = FgDimGray,
+            BackColor = Color.Transparent
+        });
+
+        var channelBox = new TextBox()
+        {
+            Left = 16,
+            Top = 160,
+            Width = fieldWidth,
+            Height = 30,
+            BackColor = BgDark,
+            ForeColor = Color.White,
+            BorderStyle = BorderStyle.FixedSingle,
+            Font = DataFont(9.4f)
+        };
+        channelBox.HandleCreated += (s, e) => {
+            SendMessage(((TextBox)s).Handle, EM_SETCUEBANNER, IntPtr.Zero, "e.g. 123456789012345678");
+        };
+        panel.Controls.Add(channelBox);
+
+        panel.Controls.Add(new Label()
+        {
+            Text = L("Workspace Folder", "워크스페이스 폴더"),
+            Left = 16,
+            Top = 196,
+            Width = 160,
+            Height = 14,
+            Font = UiFont(8.2f, FontStyle.Bold),
+            ForeColor = FgDimGray,
+            BackColor = Color.Transparent
+        });
+
+        var folderBox = new TextBox()
+        {
+            Left = 16,
+            Top = 214,
+            Width = folderFieldWidth,
+            Height = 30,
+            BackColor = BgDark,
+            ForeColor = Color.White,
+            BorderStyle = BorderStyle.FixedSingle,
+            Font = UiFont(9.4f)
+        };
+        folderBox.HandleCreated += (s, e) => {
+            SendMessage(((TextBox)s).Handle, EM_SETCUEBANNER, IntPtr.Zero, string.IsNullOrWhiteSpace(defaultBaseDir) ? "C:\\Projects\\repo" : defaultBaseDir);
+        };
+        panel.Controls.Add(folderBox);
+
+        var browseBtn = MakeDarkButton(L("Browse", "찾아보기"), folderButtonLeft, folderButtonTop, folderButtonWidth, 34, BgButton, FgWhite);
+        browseBtn.Click += (s, e) => {
+            using (var fbd = new FolderBrowserDialog())
+            {
+                fbd.Description = L("Select the project folder for this Discord channel", "이 디스코드 채널에 연결할 프로젝트 폴더를 선택하세요.");
+                if (!string.IsNullOrWhiteSpace(folderBox.Text) && Directory.Exists(folderBox.Text))
+                    fbd.SelectedPath = folderBox.Text;
+                else if (!string.IsNullOrWhiteSpace(defaultBaseDir) && Directory.Exists(defaultBaseDir))
+                    fbd.SelectedPath = defaultBaseDir;
+                if (fbd.ShowDialog() == DialogResult.OK)
+                {
+                    folderBox.Text = fbd.SelectedPath;
+                    if (loadContractFromWorkspace != null)
+                        loadContractFromWorkspace();
+                }
+            }
+        };
+        panel.Controls.Add(browseBtn);
+
+        panel.Controls.Add(new Label()
+        {
+            Text = L("Default Mode", "기본 모드"),
+            Left = 16,
+            Top = agentTop,
+            Width = 140,
+            Height = 14,
+            Font = UiFont(8.2f, FontStyle.Bold),
+            ForeColor = FgDimGray,
+            BackColor = Color.Transparent
+        });
+
+        var modeCombo = new ComboBox()
+        {
+            Left = 16,
+            Top = agentFieldTop,
+            Width = agentWidth,
+            Height = 28,
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            BackColor = BgDark,
+            ForeColor = Color.White,
+            Font = UiFont(9.4f)
+        };
+        foreach (var choice in BuildModeChoices())
+            modeCombo.Items.Add(choice);
+        if (modeCombo.Items.Count > 0)
+            modeCombo.SelectedIndex = 0;
+        panel.Controls.Add(modeCombo);
+
+        var freshCheck = new CheckBox()
+        {
+            Text = ResetNextSessionLabel(),
+            Left = freshLeft,
+            Top = freshTop,
+            Width = freshWidth,
+            Height = 20,
+            Font = UiFont(8.4f),
+            ForeColor = FgGray,
+            BackColor = Color.Transparent,
+            Checked = false
+        };
+        panel.Controls.Add(freshCheck);
+
+        panel.Controls.Add(new Label()
+        {
+            Text = L("Optional Extra Modes", "선택 가능한 추가 모드"),
+            Left = 16,
+            Top = allowedTop,
+            Width = fieldWidth,
+            Height = 14,
+            Font = UiFont(8.2f, FontStyle.Bold),
+            ForeColor = FgDimGray,
+            BackColor = Color.Transparent
+        });
+
+        var allowedBox = new TextBox()
+        {
+            Left = 16,
+            Top = allowedFieldTop,
+            Width = compact ? fieldWidth : fieldWidth - 128,
+            Height = 30,
+            BackColor = BgDark,
+            ForeColor = Color.White,
+            BorderStyle = BorderStyle.FixedSingle,
+            Font = DataFont(9.0f),
+            ReadOnly = true
+        };
+        allowedBox.HandleCreated += (s, e) => {
+            SendMessage(((TextBox)s).Handle, EM_SETCUEBANNER, IntPtr.Zero, "kiwoom,frontend-ui");
+        };
+        panel.Controls.Add(allowedBox);
+
+        var chooseModesBtn = MakeDarkButton(
+            L("Pick Extra Modes", "모드 선택"),
+            compact ? 16 : btnWidth - 120,
+            compact ? allowedFieldTop + 38 : allowedFieldTop,
+            compact ? fieldWidth : 104,
+            34,
+            BgButton,
+            FgWhite
+        );
+        panel.Controls.Add(chooseModesBtn);
+
+        panel.Controls.Add(new Label()
+        {
+            Text = L("Project Runtime Contract", "프로젝트 Runtime Contract"),
+            Left = 16,
+            Top = runtimeHeadingTop,
+            Width = fieldWidth,
+            Height = 16,
+            Font = UiFont(10.2f, FontStyle.Bold),
+            ForeColor = FgWhite,
+            BackColor = Color.Transparent
+        });
+
+        var runtimeCheck = new CheckBox()
+        {
+            Text = L("Use workspace inbox/outbox transport (.codex-discord)", "워크스페이스 inbox/outbox transport 사용 (.codex-discord)"),
+            Left = 16,
+            Top = runtimeCheckTop,
+            Width = fieldWidth,
+            Height = 20,
+            Font = UiFont(8.4f),
+            ForeColor = FgGray,
+            BackColor = Color.Transparent,
+            Checked = false
+        };
+        panel.Controls.Add(runtimeCheck);
+
+        var runtimeStatusLabel = new Label()
+        {
+            Left = 16,
+            Top = runtimeStatusTop,
+            Width = fieldWidth,
+            Height = 34,
+            Font = UiFont(8.2f),
+            ForeColor = FgGray,
+            BackColor = Color.Transparent
+        };
+        panel.Controls.Add(runtimeStatusLabel);
+
+        var runtimePanel = new Panel()
+        {
+            Left = 16,
+            Top = runtimePanelTop,
+            Width = fieldWidth,
+            Height = runtimePanelHeight,
+            BackColor = Color.FromArgb(28, 32, 39),
+            Visible = false
+        };
+        using (var path = RoundedRect(new Rectangle(0, 0, runtimePanel.Width, runtimePanel.Height), 8))
+            runtimePanel.Region = new Region(path);
+        panel.Controls.Add(runtimePanel);
+
+        int runtimeInnerWidth = runtimePanel.Width - 24;
+        int runtimeHalfWidth = (runtimeInnerWidth - 12) / 2;
+
+        runtimePanel.Controls.Add(new Label()
+        {
+            Text = L("Sync Command", "동기화 명령"),
+            Left = 12,
+            Top = 12,
+            Width = runtimeInnerWidth,
+            Height = 14,
+            Font = UiFont(8.2f, FontStyle.Bold),
+            ForeColor = FgDimGray,
+            BackColor = Color.Transparent
+        });
+
+        var syncCommandBox = new TextBox()
+        {
+            Left = 12,
+            Top = 30,
+            Width = runtimeInnerWidth,
+            Height = 30,
+            BackColor = BgDark,
+            ForeColor = Color.White,
+            BorderStyle = BorderStyle.FixedSingle,
+            Font = DataFont(9.0f)
+        };
+        syncCommandBox.HandleCreated += (s, e) => {
+            SendMessage(((TextBox)s).Handle, EM_SETCUEBANNER, IntPtr.Zero, "node dist/index.js discord-runtime run-once");
+        };
+        runtimePanel.Controls.Add(syncCommandBox);
+
+        runtimePanel.Controls.Add(new Label()
+        {
+            Text = L("Contract Root", "Contract 루트"),
+            Left = 12,
+            Top = 66,
+            Width = runtimeInnerWidth,
+            Height = 14,
+            Font = UiFont(8.2f, FontStyle.Bold),
+            ForeColor = FgDimGray,
+            BackColor = Color.Transparent
+        });
+
+        var rootDirBox = new TextBox()
+        {
+            Left = 12,
+            Top = 84,
+            Width = runtimeInnerWidth,
+            Height = 30,
+            BackColor = BgDark,
+            ForeColor = Color.White,
+            BorderStyle = BorderStyle.FixedSingle,
+            Font = DataFont(9.0f)
+        };
+        rootDirBox.HandleCreated += (s, e) => {
+            SendMessage(((TextBox)s).Handle, EM_SETCUEBANNER, IntPtr.Zero, ".codex-discord");
+        };
+        runtimePanel.Controls.Add(rootDirBox);
+
+        runtimePanel.Controls.Add(new Label()
+        {
+            Text = L("Inbox Dir", "Inbox 경로"),
+            Left = 12,
+            Top = 120,
+            Width = runtimeHalfWidth,
+            Height = 14,
+            Font = UiFont(8.2f, FontStyle.Bold),
+            ForeColor = FgDimGray,
+            BackColor = Color.Transparent
+        });
+
+        var inboxDirBox = new TextBox()
+        {
+            Left = 12,
+            Top = 138,
+            Width = runtimeHalfWidth,
+            Height = 30,
+            BackColor = BgDark,
+            ForeColor = Color.White,
+            BorderStyle = BorderStyle.FixedSingle,
+            Font = DataFont(9.0f)
+        };
+        inboxDirBox.HandleCreated += (s, e) => {
+            SendMessage(((TextBox)s).Handle, EM_SETCUEBANNER, IntPtr.Zero, "inbox");
+        };
+        runtimePanel.Controls.Add(inboxDirBox);
+
+        runtimePanel.Controls.Add(new Label()
+        {
+            Text = L("Outbox Dir", "Outbox 경로"),
+            Left = 24 + runtimeHalfWidth,
+            Top = 120,
+            Width = runtimeHalfWidth,
+            Height = 14,
+            Font = UiFont(8.2f, FontStyle.Bold),
+            ForeColor = FgDimGray,
+            BackColor = Color.Transparent
+        });
+
+        var outboxDirBox = new TextBox()
+        {
+            Left = 24 + runtimeHalfWidth,
+            Top = 138,
+            Width = runtimeHalfWidth,
+            Height = 30,
+            BackColor = BgDark,
+            ForeColor = Color.White,
+            BorderStyle = BorderStyle.FixedSingle,
+            Font = DataFont(9.0f)
+        };
+        outboxDirBox.HandleCreated += (s, e) => {
+            SendMessage(((TextBox)s).Handle, EM_SETCUEBANNER, IntPtr.Zero, "outbox");
+        };
+        runtimePanel.Controls.Add(outboxDirBox);
+
+        runtimePanel.Controls.Add(new Label()
+        {
+            Text = L("Preview", "미리보기"),
+            Left = 12,
+            Top = 174,
+            Width = runtimeInnerWidth,
+            Height = 14,
+            Font = UiFont(8.2f, FontStyle.Bold),
+            ForeColor = FgDimGray,
+            BackColor = Color.Transparent
+        });
+
+        var previewBox = new TextBox()
+        {
+            Left = 12,
+            Top = 192,
+            Width = runtimeInnerWidth,
+            Height = 62,
+            Multiline = true,
+            ReadOnly = true,
+            ScrollBars = ScrollBars.Vertical,
+            BackColor = Color.FromArgb(24, 27, 33),
+            ForeColor = Color.FromArgb(212, 220, 230),
+            BorderStyle = BorderStyle.FixedSingle,
+            Font = DataFont(8.1f)
+        };
+        runtimePanel.Controls.Add(previewBox);
+
+        bool stackContractButtons = runtimePanel.Width < 560;
+        int contractButtonWidth = stackContractButtons
+            ? (runtimePanel.Width - 36) / 2
+            : (runtimePanel.Width - 42) / 4;
+        int contractButtonTop = 266;
+
+        var saveContractBtn = MakeDarkButton(
+            L("Save Contract", "Contract 저장"),
+            12,
+            contractButtonTop,
+            contractButtonWidth,
+            32,
+            AccentBlue,
+            Color.White
+        );
+        runtimePanel.Controls.Add(saveContractBtn);
+
+        var validateContractBtn = MakeDarkButton(
+            L("Validate", "검증"),
+            stackContractButtons ? 24 + contractButtonWidth : 22 + contractButtonWidth,
+            contractButtonTop,
+            contractButtonWidth,
+            32,
+            BgButton,
+            FgWhite
+        );
+        runtimePanel.Controls.Add(validateContractBtn);
+
+        var openContractBtn = MakeDarkButton(
+            L("Open Folder", "폴더 열기"),
+            stackContractButtons ? 12 : 32 + contractButtonWidth * 2,
+            stackContractButtons ? contractButtonTop + 38 : contractButtonTop,
+            contractButtonWidth,
+            32,
+            BgButton,
+            FgWhite
+        );
+        runtimePanel.Controls.Add(openContractBtn);
+
+        var removeContractBtn = MakeDarkButton(
+            L("Remove Contract", "Contract 제거"),
+            stackContractButtons ? 24 + contractButtonWidth : 42 + contractButtonWidth * 3,
+            stackContractButtons ? contractButtonTop + 38 : contractButtonTop,
+            contractButtonWidth,
+            32,
+            Color.FromArgb(34, 45, 58),
+            Color.FromArgb(216, 223, 232)
+        );
+        runtimePanel.Controls.Add(removeContractBtn);
+
+        var connectBtn = MakeDarkButton(L("Save Channel Link", "채널 연결 저장"), saveLeft, 0, saveWidth, 34, AccentBlue, Color.White);
+        panel.Controls.Add(connectBtn);
+
+        var removeBtn = MakeDarkButton(
+            L("Remove Link", "연결 제거"),
+            removeLeft,
+            0,
+            removeWidth,
+            34,
+            Color.FromArgb(34, 45, 58),
+            Color.FromArgb(216, 223, 232)
+        );
+        removeBtn.Visible = false;
+        removeBtn.Enabled = false;
+        panel.Controls.Add(removeBtn);
+
+        Action syncAllowedModesSummary = () =>
+        {
+            var selectedModeChoice = modeCombo.SelectedItem as ModeChoice;
+            string selectedModeValue = selectedModeChoice == null ? "" : selectedModeChoice.Value;
+            allowedModesCsv = NormalizeAllowedModesCsv(selectedModeValue, allowedModesCsv);
+            allowedBox.Text = BuildAllowedModesSummary(selectedModeValue, allowedModesCsv);
+        };
+
+        Action applyContractSettingsToFields = () =>
+        {
+            suppressContractFieldEvents = true;
+            rootDirBox.Text = contractSettings.RootDir ?? "";
+            inboxDirBox.Text = contractSettings.InboxDir ?? "";
+            outboxDirBox.Text = contractSettings.OutboxDir ?? "";
+            syncCommandBox.Text = contractSettings.SyncCommandText ?? "";
+            suppressContractFieldEvents = false;
+        };
+
+        Action readContractSettingsFromFields = () =>
+        {
+            contractSettings.RootDir = rootDirBox.Text.Trim();
+            contractSettings.InboxDir = inboxDirBox.Text.Trim();
+            contractSettings.OutboxDir = outboxDirBox.Text.Trim();
+            contractSettings.SyncCommandText = syncCommandBox.Text.Trim();
+        };
+
+        Action refreshContractPreview = () =>
+        {
+            if (!suppressContractFieldEvents)
+                readContractSettingsFromFields();
+            previewBox.Text = BuildRuntimeContractPreviewText(folderBox.Text.Trim(), contractSettings);
+        };
+
+        Action refreshRuntimeStatus = () =>
+        {
+            runtimeStatusLabel.Text = runtimeCheck.Checked
+                ? L(
+                    "Controller writes inbox JSON into this workspace and waits for outbox replies from the project runtime.",
+                    "컨트롤러가 이 워크스페이스에 inbox JSON을 쓰고, 프로젝트 runtime이 만든 outbox 답장을 기다립니다."
+                )
+                : L(
+                    "Controller sends a normal Codex session prompt. Leave this off unless the workspace already implements the contract.",
+                    "컨트롤러가 일반 Codex 세션 프롬프트를 보냅니다. 워크스페이스가 contract를 이미 구현했을 때만 켜세요."
+                );
+        };
+
+        Action updateRuntimeLayout = () =>
+        {
+            runtimePanel.Visible = runtimeCheck.Checked;
+            refreshRuntimeStatus();
+
+            int buttonTop = runtimeCheck.Checked
+                ? runtimePanel.Top + runtimePanel.Height + 16
+                : runtimeStatusLabel.Top + runtimeStatusLabel.Height + 16;
+
+            connectBtn.Top = buttonTop;
+            removeBtn.Top = compact ? buttonTop + 44 : buttonTop;
+            panel.Height = compact ? removeBtn.Top + removeBtn.Height + 18 : connectBtn.Top + connectBtn.Height + 18;
+            using (var path = RoundedRect(new Rectangle(0, 0, btnWidth, panel.Height), 8))
+                panel.Region = new Region(path);
+        };
+
+        loadContractFromWorkspace = () =>
+        {
+            string projectPath = folderBox.Text.Trim();
+            bool hasExistingContract = !string.IsNullOrWhiteSpace(projectPath)
+                && File.Exists(GetRuntimeContractFilePath(projectPath));
+            contractSettings = hasExistingContract
+                ? LoadRuntimeContractSettings(projectPath)
+                : BuildDefaultRuntimeContractSettings();
+            applyContractSettingsToFields();
+
+            suppressContractFieldEvents = true;
+            runtimeCheck.Checked = hasExistingContract;
+            suppressContractFieldEvents = false;
+
+            refreshContractPreview();
+            updateRuntimeLayout();
+        };
+
+        Action<RegistrationChoice> applyRegistration = (selectedRegistration) =>
+        {
+            if (selectedRegistration == null)
+                return;
+
+            channelBox.Text = selectedRegistration.ChannelId ?? "";
+            currentGuildId = string.IsNullOrWhiteSpace(selectedRegistration.GuildId) ? defaultGuildId ?? "" : selectedRegistration.GuildId;
+            folderBox.Text = selectedRegistration.ProjectPath ?? "";
+            allowedModesCsv = NormalizeAllowedModesCsv(selectedRegistration.WorkspaceDefaultAgentType, selectedRegistration.AllowedAgentsCsv ?? "");
+            modeCombo.Items.Clear();
+            foreach (var choice in BuildModeChoices(ParseAgentTypesCsv(allowedModesCsv)))
+                modeCombo.Items.Add(choice);
+            SelectModeChoice(modeCombo, selectedRegistration.WorkspaceDefaultAgentType);
+            syncAllowedModesSummary();
+            freshCheck.Checked = false;
+            removeBtn.Visible = !string.IsNullOrWhiteSpace(selectedRegistration.ChannelId);
+            removeBtn.Enabled = !string.IsNullOrWhiteSpace(selectedRegistration.ChannelId);
+            loadContractFromWorkspace();
+        };
+
+        EventHandler contractFieldChanged = (s, e) =>
+        {
+            if (suppressContractFieldEvents)
+                return;
+            refreshContractPreview();
+        };
+
+        rootDirBox.TextChanged += contractFieldChanged;
+        inboxDirBox.TextChanged += contractFieldChanged;
+        outboxDirBox.TextChanged += contractFieldChanged;
+        syncCommandBox.TextChanged += contractFieldChanged;
+        folderBox.TextChanged += (s, e) => { refreshContractPreview(); };
+        folderBox.Leave += (s, e) => {
+            if (loadContractFromWorkspace != null)
+                loadContractFromWorkspace();
+        };
+        runtimeCheck.CheckedChanged += (s, e) => {
+            if (suppressContractFieldEvents)
+                return;
+            if (runtimeCheck.Checked)
+                refreshContractPreview();
+            updateRuntimeLayout();
+        };
+
+        chooseModesBtn.Click += (s, e) => {
+            var selectedModeChoice = modeCombo.SelectedItem as ModeChoice;
+            string selectedModeValue = selectedModeChoice == null ? "" : selectedModeChoice.Value;
+            allowedModesCsv = NormalizeAllowedModesCsv(selectedModeValue, ShowAllowedModesPicker(allowedModesCsv));
+            modeCombo.Items.Clear();
+            foreach (var choice in BuildModeChoices(ParseAgentTypesCsv(allowedModesCsv)))
+                modeCombo.Items.Add(choice);
+            SelectModeChoice(modeCombo, selectedModeValue);
+            syncAllowedModesSummary();
+        };
+
+        modeCombo.SelectedIndexChanged += (s, e) => { syncAllowedModesSummary(); };
+
+        saveContractBtn.Click += (s, e) => {
+            string projectPath = folderBox.Text.Trim();
+            if (!Directory.Exists(projectPath))
+            {
+                MessageBox.Show(
+                    L("Choose an existing workspace folder first.", "먼저 존재하는 워크스페이스 폴더를 선택하세요."),
+                    L("Runtime Contract", "Runtime Contract"),
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning
+                );
+                return;
+            }
+
+            readContractSettingsFromFields();
+            string error;
+            if (!SaveRuntimeContractSettings(projectPath, contractSettings, out error))
+            {
+                MessageBox.Show(error, L("Runtime Contract", "Runtime Contract"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            loadContractFromWorkspace();
+            MessageBox.Show(
+                L("Runtime contract saved for this workspace.", "이 워크스페이스용 runtime contract를 저장했습니다."),
+                L("Runtime Contract", "Runtime Contract"),
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information
+            );
+        };
+
+        validateContractBtn.Click += (s, e) => {
+            readContractSettingsFromFields();
+            string error;
+            if (!ValidateRuntimeContractSettings(folderBox.Text.Trim(), contractSettings, out error))
+            {
+                MessageBox.Show(error, L("Runtime Contract", "Runtime Contract"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            refreshContractPreview();
+            MessageBox.Show(
+                previewBox.Text,
+                L("Runtime Contract Preview", "Runtime Contract 미리보기"),
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information
+            );
+        };
+
+        openContractBtn.Click += (s, e) => {
+            readContractSettingsFromFields();
+            string error;
+            string projectPath = folderBox.Text.Trim();
+            if (!ValidateRuntimeContractSettings(projectPath, contractSettings, out error))
+            {
+                MessageBox.Show(error, L("Runtime Contract", "Runtime Contract"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            try
+            {
+                var preview = BuildRuntimeContractPreview(projectPath, contractSettings);
+                Directory.CreateDirectory(preview.RootPath);
+                Process.Start("explorer.exe", QuoteArg(preview.RootPath));
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(ex.Message, L("Runtime Contract", "Runtime Contract"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        };
+
+        removeContractBtn.Click += (s, e) => {
+            string projectPath = folderBox.Text.Trim();
+            string contractPath = GetRuntimeContractFilePath(projectPath);
+            if (!File.Exists(contractPath))
+            {
+                MessageBox.Show(
+                    L("No runtime contract file exists for this workspace yet.", "이 워크스페이스에는 아직 runtime contract 파일이 없습니다."),
+                    L("Runtime Contract", "Runtime Contract"),
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information
+                );
+                return;
+            }
+
+            var confirm = MessageBox.Show(
+                L("Remove the runtime contract file for this workspace?", "이 워크스페이스의 runtime contract 파일을 제거할까요?"),
+                L("Runtime Contract", "Runtime Contract"),
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning
+            );
+            if (confirm != DialogResult.Yes)
+                return;
+
+            string error;
+            if (!DeleteRuntimeContract(projectPath, out error))
+            {
+                MessageBox.Show(error, L("Runtime Contract", "Runtime Contract"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            contractSettings = BuildDefaultRuntimeContractSettings();
+            applyContractSettingsToFields();
+            suppressContractFieldEvents = true;
+            runtimeCheck.Checked = false;
+            suppressContractFieldEvents = false;
+            refreshContractPreview();
+            updateRuntimeLayout();
+        };
+
+        removeBtn.Click += (s, e) => {
+            var selectedRegistration = existingCombo.SelectedItem as RegistrationChoice;
+            if (selectedRegistration == null || string.IsNullOrWhiteSpace(selectedRegistration.ChannelId))
+                return;
+
+            var confirm = MessageBox.Show(
+                L("Remove this saved channel link?\n\nThe Discord channel will stay, but this controller will stop routing it to the workspace.", "이 저장된 채널 연결을 제거할까요?\n\n디스코드 채널은 그대로 있지만, 이 컨트롤러는 더 이상 해당 워크스페이스로 라우팅하지 않습니다."),
+                L("Remove Link", "연결 제거"),
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning
+            );
+            if (confirm != DialogResult.Yes)
+                return;
+
+            if (RunRegistryAction("remove-registration", "--channel-id", selectedRegistration.ChannelId))
+                RebuildControlPanel();
+        };
+
+        existingCombo.SelectedIndexChanged += (s, e) => {
+            applyRegistration(existingCombo.SelectedItem as RegistrationChoice);
+        };
+
+        var initialRegistration = existingCombo.SelectedItem as RegistrationChoice;
+        if (initialRegistration != null)
+        {
+            applyRegistration(initialRegistration);
+        }
+        else
+        {
+            syncAllowedModesSummary();
+            applyContractSettingsToFields();
+            refreshContractPreview();
+            updateRuntimeLayout();
+        }
+
+        connectBtn.Click += (s, e) => {
+            string channelId = channelBox.Text.Trim();
+            string guildId = (currentGuildId ?? "").Trim();
+            string projectPath = folderBox.Text.Trim();
+            var selectedChoice = modeCombo.SelectedItem as ModeChoice;
+            string selectedMode = selectedChoice == null ? "" : selectedChoice.Value;
+            string allowedAgentsCsv = NormalizeAllowedModesCsv(selectedMode, allowedModesCsv);
+
+            if (string.IsNullOrWhiteSpace(channelId) || string.IsNullOrWhiteSpace(projectPath))
+            {
+                MessageBox.Show(L("Channel ID and Workspace Folder are required.", "채널 ID와 워크스페이스 폴더를 입력하세요."), L("Link Channel", "채널 연결"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(guildId))
+            {
+                MessageBox.Show(L("Set the Discord Server ID in Settings first.", "먼저 설정에서 Discord 서버 ID를 입력하세요."), L("Link Channel", "채널 연결"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            if (!Directory.Exists(projectPath))
+            {
+                MessageBox.Show(L("Workspace Folder does not exist:\n", "워크스페이스 폴더가 없습니다:\n") + projectPath, L("Link Channel", "채널 연결"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            if (runtimeCheck.Checked)
+            {
+                readContractSettingsFromFields();
+                string contractError;
+                if (!SaveRuntimeContractSettings(projectPath, contractSettings, out contractError))
+                {
+                    MessageBox.Show(contractError, L("Runtime Contract", "Runtime Contract"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+            }
+            else
+            {
+                string contractPath = GetRuntimeContractFilePath(projectPath);
+                if (File.Exists(contractPath))
+                {
+                    var confirmRemove = MessageBox.Show(
+                        L("A runtime contract file already exists in this workspace.\n\nChoose Yes to remove it and use the normal Codex session path.\nChoose No to keep the file as-is.", "이 워크스페이스에는 이미 runtime contract 파일이 있습니다.\n\n예를 누르면 파일을 제거하고 일반 Codex 세션 경로를 사용합니다.\n아니오를 누르면 파일을 그대로 둡니다."),
+                        L("Link Channel", "채널 연결"),
+                        MessageBoxButtons.YesNoCancel,
+                        MessageBoxIcon.Question
+                    );
+                    if (confirmRemove == DialogResult.Cancel)
+                        return;
+                    if (confirmRemove == DialogResult.Yes)
+                    {
+                        string contractError;
+                        if (!DeleteRuntimeContract(projectPath, out contractError))
+                        {
+                            MessageBox.Show(contractError, L("Runtime Contract", "Runtime Contract"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            return;
+                        }
+                    }
+                }
+            }
+
+            bool success = RunRegistryAction(
+                "connect-workspace",
+                "--channel-id", channelId,
+                "--guild-id", guildId,
+                "--project-path", projectPath,
+                "--agent-type", string.IsNullOrWhiteSpace(selectedMode) ? "generic" : selectedMode,
+                "--allowed-agents", allowedAgentsCsv,
+                "--fresh-session", freshCheck.Checked ? "true" : "false"
+            );
+
+            if (success)
+            {
+                activeControlPanelTab = "connect";
+                MessageBox.Show(
+                    runtimeCheck.Checked
+                        ? L("Channel link and runtime contract saved. The controller will now write inbox JSON for this workspace.", "채널 연결과 runtime contract를 저장했습니다. 이제 이 워크스페이스로 inbox JSON을 씁니다.")
+                        : L("Channel link saved. Send a normal Discord message in that channel to start or resume this workspace.", "채널 연결을 저장했습니다. 이제 해당 채널에서 일반 메시지를 보내면 이 워크스페이스를 시작하거나 이어집니다."),
+                    L("Link Channel", "채널 연결"),
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information
+                );
+                RebuildControlPanel();
+            }
+        };
+
+        controlPanel.Controls.Add(panel);
+        return y + panel.Height + 10;
     }
 
     private bool OpenModeEditorDialog(string type, string label, string description, string promptText, bool isBuiltIn)
@@ -3617,11 +5264,12 @@ class CodexBotTray : Form
     {
         var tabs = new ModeChoice[] {
             new ModeChoice(L("Connect", "연결"), "connect"),
+            new ModeChoice(L("Commands", "명령"), "commands"),
             new ModeChoice(L("Modes", "모드"), "agents")
         };
 
         int gap = 6;
-        int tabWidth = (btnWidth - gap) / 2;
+        int tabWidth = (btnWidth - (gap * (tabs.Length - 1))) / tabs.Length;
         int x = 25;
 
         for (int i = 0; i < tabs.Length; i++)
@@ -3681,6 +5329,7 @@ class CodexBotTray : Form
         bool hasEnv = IsEnvConfigured();
 
         if (!string.Equals(activeControlPanelTab, "connect", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(activeControlPanelTab, "commands", StringComparison.OrdinalIgnoreCase) &&
             !string.Equals(activeControlPanelTab, "agents", StringComparison.OrdinalIgnoreCase))
         {
             activeControlPanelTab = "connect";
@@ -3866,7 +5515,9 @@ class CodexBotTray : Form
         {
             y = string.Equals(activeControlPanelTab, "agents", StringComparison.OrdinalIgnoreCase)
                 ? AddMinimalAgentCatalogPanel(y, btnWidth)
-                : AddMinimalWorkspaceConnectPanel(y, btnWidth);
+                : string.Equals(activeControlPanelTab, "commands", StringComparison.OrdinalIgnoreCase)
+                    ? AddMinimalCommandCatalogPanel(y, btnWidth)
+                    : AddMinimalWorkspaceConnectPanelV2(y, btnWidth);
         }
         else
         {
@@ -5734,18 +7385,27 @@ FooterDone:
 
     private bool RunRegistryAction(string command, params string[] args)
     {
+        var payload = RunRegistryPayloadCommand(command, true, true, args);
+        return payload != null && payload.ContainsKey("ok") && ReadBool(payload, "ok");
+    }
+
+    private Dictionary<string, object> RunRegistryPayloadCommand(string command, bool refreshRegistrySnapshot, bool showErrors, params string[] args)
+    {
         try
         {
             string cliPath = Path.Combine(botDir, "dist", "desktop", "registry-cli.js");
             if (!File.Exists(cliPath))
             {
-                MessageBox.Show(
-                    "The desktop registry CLI is missing. Please rebuild the project first.",
-                    "Registry Action Failed",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Warning
-                );
-                return false;
+                if (showErrors)
+                {
+                    MessageBox.Show(
+                        "The desktop registry CLI is missing. Please rebuild the project first.",
+                        "Registry Action Failed",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning
+                    );
+                }
+                return null;
             }
 
             string arguments = QuoteArg(cliPath) + " " + command;
@@ -5753,30 +7413,647 @@ FooterDone:
                 arguments += " " + QuoteArg(args[i]);
 
             string output = RunCmdOutput(ResolveNodeCommand(), arguments);
-            if (string.IsNullOrWhiteSpace(output)) return false;
+            if (string.IsNullOrWhiteSpace(output)) return null;
 
             string[] lines = output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-            if (lines.Length == 0) return false;
+            if (lines.Length == 0) return null;
 
             var serializer = new JavaScriptSerializer();
+            serializer.MaxJsonLength = int.MaxValue;
             var payload = serializer.DeserializeObject(lines[lines.Length - 1]) as Dictionary<string, object>;
-            if (payload == null) return false;
+            if (payload == null) return null;
 
             if (payload.ContainsKey("ok") && ReadBool(payload, "ok"))
             {
-                RefreshRegistrySnapshotAsync(true);
-                return true;
+                if (refreshRegistrySnapshot)
+                    RefreshRegistrySnapshotAsync(true);
+                return payload;
             }
 
             string error = payload.ContainsKey("error") ? Convert.ToString(payload["error"]) : "Unknown registry action failure.";
-            MessageBox.Show(error, "Registry Action Failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            return false;
+            if (showErrors)
+                MessageBox.Show(error, "Registry Action Failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return null;
         }
         catch (Exception ex)
         {
-            MessageBox.Show(ex.Message, "Registry Action Failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            return false;
+            if (showErrors)
+                MessageBox.Show(ex.Message, "Registry Action Failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return null;
         }
+    }
+
+    private Dictionary<string, object> LoadProjectCommandsPayload(string channelId)
+    {
+        if (string.IsNullOrWhiteSpace(channelId))
+            return null;
+
+        return RunRegistryPayloadCommand("commands-read", false, false, "--channel-id", channelId);
+    }
+
+    private string SerializeCommandFieldsForEditor(object[] rawFields)
+    {
+        var lines = new List<string>();
+        foreach (object fieldObj in rawFields)
+        {
+            var field = ToDictionary(fieldObj);
+            if (field == null)
+                continue;
+
+            string name = ReadString(field, "name");
+            if (string.IsNullOrWhiteSpace(name))
+                continue;
+
+            string type = ReadString(field, "type");
+            bool required = ReadBool(field, "required");
+            string description = ReadString(field, "description");
+            var options = new List<string>();
+            if (field.ContainsKey("options"))
+            {
+                foreach (object optionObj in ToObjectArray(field["options"]))
+                {
+                    string option = Convert.ToString(optionObj);
+                    if (!string.IsNullOrWhiteSpace(option))
+                        options.Add(option.Trim());
+                }
+            }
+
+            lines.Add(name + " | " + type + " | " + (required ? "required" : "optional") + " | " + string.Join(",", options.ToArray()) + " | " + description);
+        }
+
+        return string.Join(Environment.NewLine, lines.ToArray());
+    }
+
+    private object[] ParseCommandFieldsEditorText(string text, out string error)
+    {
+        error = "";
+        var fields = new List<Dictionary<string, object>>();
+        string[] lines = (text ?? "").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < lines.Length; i++)
+        {
+            string line = (lines[i] ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(line))
+                continue;
+
+            string[] parts = line.Split(new[] { '|' }, 5, StringSplitOptions.None);
+            string name = parts.Length > 0 ? parts[0].Trim() : "";
+            string type = parts.Length > 1 ? parts[1].Trim().ToLowerInvariant() : "";
+            string requiredToken = parts.Length > 2 ? parts[2].Trim().ToLowerInvariant() : "";
+            string optionsToken = parts.Length > 3 ? parts[3].Trim() : "";
+            string description = parts.Length > 4 ? parts[4].Trim() : "";
+
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                error = "Every command field needs a name.";
+                return new object[0];
+            }
+
+            if (type != "string" && type != "number" && type != "boolean" && type != "choice")
+            {
+                error = "Supported field types are string, number, boolean, and choice.";
+                return new object[0];
+            }
+
+            bool required = requiredToken == "required" || requiredToken == "true" || requiredToken == "yes" || requiredToken == "1";
+            var field = new Dictionary<string, object>();
+            field["name"] = name;
+            field["type"] = type;
+            field["required"] = required;
+            if (!string.IsNullOrWhiteSpace(description))
+                field["description"] = description;
+
+            if (type == "choice")
+            {
+                if (string.IsNullOrWhiteSpace(optionsToken))
+                {
+                    error = "Choice fields need comma-separated options.";
+                    return new object[0];
+                }
+
+                var options = new List<string>();
+                foreach (string optionPart in optionsToken.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    string normalized = optionPart.Trim();
+                    if (!string.IsNullOrWhiteSpace(normalized))
+                        options.Add(normalized);
+                }
+
+                if (options.Count == 0)
+                {
+                    error = "Choice fields need at least one option.";
+                    return new object[0];
+                }
+
+                field["options"] = options.ToArray();
+            }
+
+            fields.Add(field);
+        }
+
+        return fields.ToArray();
+    }
+
+    private bool OpenProjectCommandEditorDialog(RegistrationChoice registration, Dictionary<string, object> command, bool forceCreateMode = false)
+    {
+        if (registration == null || string.IsNullOrWhiteSpace(registration.ChannelId))
+            return false;
+
+        bool saved = false;
+        bool editing = command != null && !forceCreateMode;
+        bool fromTemplate = command != null && forceCreateMode;
+        string initialId = command == null ? "" : ReadString(command, "id");
+        string initialLabel = command == null ? "" : ReadString(command, "label");
+        string initialDescription = command == null ? "" : ReadString(command, "description");
+        string initialFields = command == null
+            ? ""
+            : SerializeCommandFieldsForEditor(ToObjectArray(command.ContainsKey("fields") ? command["fields"] : null));
+
+        using (var form = new Form())
+        {
+            form.Text = editing ? L("Edit Command", "명령 편집") : L("Add Command", "명령 추가");
+            form.StartPosition = FormStartPosition.CenterParent;
+            form.FormBorderStyle = FormBorderStyle.FixedDialog;
+            form.MaximizeBox = false;
+            form.MinimizeBox = false;
+            form.ClientSize = new Size(580, 560);
+            form.BackColor = BgPanel;
+            form.ForeColor = FgWhite;
+
+            form.Controls.Add(new Label()
+            {
+                Text = L("Command ID", "명령 ID"),
+                Left = 18,
+                Top = 18,
+                Width = 120,
+                Height = 16,
+                Font = UiFont(8.6f, FontStyle.Bold),
+                ForeColor = FgDimGray,
+                BackColor = Color.Transparent
+            });
+
+            var idBox = new TextBox()
+            {
+                Left = 18,
+                Top = 38,
+                Width = 250,
+                Height = 30,
+                BackColor = BgDark,
+                ForeColor = Color.White,
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = DataFont(9.4f),
+                Text = initialId
+            };
+            idBox.HandleCreated += (s, e) => {
+                SendMessage(((TextBox)s).Handle, EM_SETCUEBANNER, IntPtr.Zero, "watch.add");
+            };
+            form.Controls.Add(idBox);
+
+            form.Controls.Add(new Label()
+            {
+                Text = L("Command Name", "명령 이름"),
+                Left = 292,
+                Top = 18,
+                Width = 120,
+                Height = 16,
+                Font = UiFont(8.6f, FontStyle.Bold),
+                ForeColor = FgDimGray,
+                BackColor = Color.Transparent
+            });
+
+            var labelBox = new TextBox()
+            {
+                Left = 292,
+                Top = 38,
+                Width = 270,
+                Height = 30,
+                BackColor = BgDark,
+                ForeColor = Color.White,
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = UiFont(9.2f),
+                Text = initialLabel
+            };
+            labelBox.HandleCreated += (s, e) => {
+                SendMessage(((TextBox)s).Handle, EM_SETCUEBANNER, IntPtr.Zero, L("Watch Add", "Watch Add"));
+            };
+            form.Controls.Add(labelBox);
+
+            form.Controls.Add(new Label()
+            {
+                Text = L("Description", "설명"),
+                Left = 18,
+                Top = 82,
+                Width = 120,
+                Height = 16,
+                Font = UiFont(8.6f, FontStyle.Bold),
+                ForeColor = FgDimGray,
+                BackColor = Color.Transparent
+            });
+
+            var descriptionBox = new TextBox()
+            {
+                Left = 18,
+                Top = 102,
+                Width = 544,
+                Height = 56,
+                BackColor = BgDark,
+                ForeColor = Color.White,
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = UiFont(8.8f),
+                Multiline = true,
+                Text = initialDescription
+            };
+            descriptionBox.HandleCreated += (s, e) => {
+                SendMessage(((TextBox)s).Handle, EM_SETCUEBANNER, IntPtr.Zero, L("What this command should do when the runtime receives it", "런타임이 이 명령을 받았을 때 무엇을 해야 하는지 적어주세요"));
+            };
+            form.Controls.Add(descriptionBox);
+
+            form.Controls.Add(new Label()
+            {
+                Text = L("Fields", "입력 필드"),
+                Left = 18,
+                Top = 172,
+                Width = 120,
+                Height = 16,
+                Font = UiFont(8.6f, FontStyle.Bold),
+                ForeColor = FgDimGray,
+                BackColor = Color.Transparent
+            });
+
+            form.Controls.Add(new Label()
+            {
+                Text = L(
+                    "One field per line: name | type | required | options | description",
+                    "한 줄에 하나씩: 이름 | 타입 | 필수여부 | 옵션 | 설명"
+                ),
+                Left = 18,
+                Top = 194,
+                Width = 544,
+                Height = 18,
+                Font = UiFont(8.2f),
+                ForeColor = FgGray,
+                BackColor = Color.Transparent
+            });
+
+            form.Controls.Add(new Label()
+            {
+                Text = L(
+                    "Examples: price | number | required | | Max KRW, category | choice | required | gpu,cpu | Market category",
+                    "예시: price | number | required | | 최대 금액, category | choice | required | gpu,cpu | 카테고리"
+                ),
+                Left = 18,
+                Top = 214,
+                Width = 544,
+                Height = 18,
+                Font = UiFont(8.0f),
+                ForeColor = FgDimGray,
+                BackColor = Color.Transparent
+            });
+
+            var fieldsBox = new TextBox()
+            {
+                Left = 18,
+                Top = 238,
+                Width = 544,
+                Height = 180,
+                BackColor = BgDark,
+                ForeColor = Color.White,
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = DataFont(8.7f),
+                Multiline = true,
+                ScrollBars = ScrollBars.Vertical,
+                Text = initialFields
+            };
+            fieldsBox.HandleCreated += (s, e) => {
+                SendMessage(((TextBox)s).Handle, EM_SETCUEBANNER, IntPtr.Zero, "query | string | required | | Search text");
+            };
+            form.Controls.Add(fieldsBox);
+
+            form.Controls.Add(new Label()
+            {
+                Text = L("Start with a dotted id like `watch.add`.", "ID는 `watch.add` 같은 점 표기 형태로 시작하면 좋습니다."),
+                Left = 18,
+                Top = 430,
+                Width = 544,
+                Height = 16,
+                Font = UiFont(8.0f),
+                ForeColor = FgGray,
+                BackColor = Color.Transparent
+            });
+
+            form.Controls.Add(new Label()
+            {
+                Text = L("Leave Fields empty when the command should run without inputs.", "입력값이 필요 없는 명령이면 Fields를 비워두면 됩니다."),
+                Left = 18,
+                Top = 448,
+                Width = 544,
+                Height = 16,
+                Font = UiFont(8.0f),
+                ForeColor = FgGray,
+                BackColor = Color.Transparent
+            });
+
+            form.Controls.Add(new Label()
+            {
+                Text = L("Field types: string, number, boolean, choice.", "필드 타입은 string, number, boolean, choice를 지원합니다."),
+                Left = 18,
+                Top = 466,
+                Width = 544,
+                Height = 16,
+                Font = UiFont(8.0f),
+                ForeColor = FgGray,
+                BackColor = Color.Transparent
+            });
+
+            var saveBtn = MakeDarkButton(editing ? L("Save Command", "명령 저장") : L("Add Command", "명령 추가"), 338, 442, 120, 34, AccentBlue, Color.White);
+            saveBtn.Top = 510;
+            saveBtn.Click += (s, e) => {
+                string commandId = idBox.Text.Trim();
+                string commandLabel = labelBox.Text.Trim();
+                string description = descriptionBox.Text.Trim();
+                if (string.IsNullOrWhiteSpace(commandId) || string.IsNullOrWhiteSpace(commandLabel))
+                {
+                    MessageBox.Show(L("Command ID and name are required.", "명령 ID와 이름은 필수입니다."), form.Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+
+                string parseError;
+                object[] fields = ParseCommandFieldsEditorText(fieldsBox.Text, out parseError);
+                if (!string.IsNullOrWhiteSpace(parseError))
+                {
+                    MessageBox.Show(parseError, form.Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+
+                var serializer = new JavaScriptSerializer();
+                serializer.MaxJsonLength = int.MaxValue;
+                if (RunRegistryAction(
+                    "commands-upsert",
+                    "--channel-id", registration.ChannelId,
+                    "--id", commandId,
+                    "--label", commandLabel,
+                    "--description", description,
+                    "--fields-json", serializer.Serialize(fields)
+                ))
+                {
+                    saved = true;
+                    form.Close();
+                }
+            };
+            form.Controls.Add(saveBtn);
+
+            var cancelBtn = MakeDarkButton(L("Cancel", "취소"), 466, 442, 96, 34, BgButton, FgWhite);
+            cancelBtn.Top = 510;
+            cancelBtn.Click += (s, e) => form.Close();
+            form.Controls.Add(cancelBtn);
+
+            form.ShowDialog();
+        }
+
+        return saved;
+    }
+
+    private bool OpenProjectCommandRunDialog(RegistrationChoice registration, Dictionary<string, object> command)
+    {
+        if (registration == null || string.IsNullOrWhiteSpace(registration.ChannelId) || command == null)
+            return false;
+
+        string commandId = ReadString(command, "id");
+        string commandLabel = ReadString(command, "label");
+        var fields = ToObjectArray(command.ContainsKey("fields") ? command["fields"] : null);
+        if (fields.Length == 0)
+        {
+            var confirm = MessageBox.Show(
+                L("Queue this command now?\n\nThe result will appear back in Discord.", "이 명령을 지금 큐에 넣을까요?\n\n결과는 다시 Discord로 돌아옵니다."),
+                string.IsNullOrWhiteSpace(commandLabel) ? commandId : commandLabel,
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question
+            );
+            if (confirm != DialogResult.Yes)
+                return false;
+
+            var serializer = new JavaScriptSerializer();
+            return RunRegistryAction(
+                "commands-run",
+                "--channel-id", registration.ChannelId,
+                "--id", commandId,
+                "--args-json", serializer.Serialize(new Dictionary<string, object>())
+            );
+        }
+
+        bool queued = false;
+        using (var form = new Form())
+        {
+            form.Text = string.IsNullOrWhiteSpace(commandLabel) ? commandId : commandLabel;
+            form.StartPosition = FormStartPosition.CenterParent;
+            form.FormBorderStyle = FormBorderStyle.FixedDialog;
+            form.MaximizeBox = false;
+            form.MinimizeBox = false;
+            int formHeight = 180 + (fields.Length * 68);
+            form.ClientSize = new Size(520, Math.Max(300, formHeight));
+            form.BackColor = BgPanel;
+            form.ForeColor = FgWhite;
+
+            form.Controls.Add(new Label()
+            {
+                Text = string.IsNullOrWhiteSpace(commandLabel) ? commandId : commandLabel,
+                Left = 18,
+                Top = 16,
+                Width = 484,
+                Height = 20,
+                Font = UiFont(12f, FontStyle.Bold),
+                ForeColor = FgWhite,
+                BackColor = Color.Transparent
+            });
+
+            form.Controls.Add(new Label()
+            {
+                Text = L("Fill the inputs below. The controller will validate them and send a fixed command payload to the project runtime.", "아래 입력값을 채우세요. 컨트롤러가 검증한 뒤 고정 명령 payload로 프로젝트 런타임에 전달합니다."),
+                Left = 18,
+                Top = 40,
+                Width = 484,
+                Height = 34,
+                Font = UiFont(8.2f),
+                ForeColor = FgGray,
+                BackColor = Color.Transparent
+            });
+
+            var fieldControls = new List<Control>();
+            var fieldMetadata = new List<Dictionary<string, object>>();
+            int top = 82;
+            foreach (object fieldObj in fields)
+            {
+                var field = ToDictionary(fieldObj);
+                if (field == null)
+                    continue;
+
+                string fieldName = ReadString(field, "name");
+                string fieldLabel = ReadString(field, "label");
+                if (string.IsNullOrWhiteSpace(fieldLabel))
+                    fieldLabel = fieldName;
+                string fieldType = ReadString(field, "type");
+                bool required = ReadBool(field, "required");
+                string fieldDescription = ReadString(field, "description");
+
+                form.Controls.Add(new Label()
+                {
+                    Text = fieldLabel + (required ? " *" : ""),
+                    Left = 18,
+                    Top = top,
+                    Width = 220,
+                    Height = 16,
+                    Font = UiFont(8.6f, FontStyle.Bold),
+                    ForeColor = FgDimGray,
+                    BackColor = Color.Transparent
+                });
+
+                Control inputControl;
+                if (fieldType == "choice")
+                {
+                    var combo = new ComboBox()
+                    {
+                        Left = 18,
+                        Top = top + 20,
+                        Width = 220,
+                        Height = 28,
+                        DropDownStyle = ComboBoxStyle.DropDownList,
+                        BackColor = BgDark,
+                        ForeColor = Color.White,
+                        Font = UiFont(9.0f)
+                    };
+                    foreach (object optionObj in ToObjectArray(field.ContainsKey("options") ? field["options"] : null))
+                    {
+                        string option = Convert.ToString(optionObj);
+                        if (!string.IsNullOrWhiteSpace(option))
+                            combo.Items.Add(option.Trim());
+                    }
+                    if (combo.Items.Count > 0)
+                        combo.SelectedIndex = 0;
+                    inputControl = combo;
+                }
+                else if (fieldType == "boolean")
+                {
+                    var check = new CheckBox()
+                    {
+                        Left = 18,
+                        Top = top + 22,
+                        Width = 220,
+                        Height = 20,
+                        Text = L("Enabled", "사용"),
+                        ForeColor = Color.White,
+                        BackColor = Color.Transparent,
+                        Font = UiFont(8.8f)
+                    };
+                    inputControl = check;
+                }
+                else
+                {
+                    var box = new TextBox()
+                    {
+                        Left = 18,
+                        Top = top + 20,
+                        Width = 220,
+                        Height = 28,
+                        BackColor = BgDark,
+                        ForeColor = Color.White,
+                        BorderStyle = BorderStyle.FixedSingle,
+                        Font = fieldType == "number" ? DataFont(9.0f) : UiFont(9.0f)
+                    };
+                    inputControl = box;
+                }
+
+                form.Controls.Add(inputControl);
+                fieldControls.Add(inputControl);
+                fieldMetadata.Add(field);
+
+                if (!string.IsNullOrWhiteSpace(fieldDescription))
+                {
+                    form.Controls.Add(new Label()
+                    {
+                        Text = fieldDescription,
+                        Left = 252,
+                        Top = top + 22,
+                        Width = 250,
+                        Height = 28,
+                        Font = UiFont(8.0f),
+                        ForeColor = FgGray,
+                        BackColor = Color.Transparent
+                    });
+                }
+
+                top += 68;
+            }
+
+            var runBtn = MakeDarkButton(L("Run Command", "명령 실행"), 302, form.ClientSize.Height - 46, 120, 34, AccentBlue, Color.White);
+            runBtn.Click += (s, e) => {
+                var argsPayload = new Dictionary<string, object>();
+                for (int i = 0; i < fieldControls.Count; i++)
+                {
+                    var field = fieldMetadata[i];
+                    Control control = fieldControls[i];
+                    string fieldName = ReadString(field, "name");
+                    string fieldType = ReadString(field, "type");
+                    bool required = ReadBool(field, "required");
+
+                    if (fieldType == "boolean")
+                    {
+                        argsPayload[fieldName] = ((CheckBox)control).Checked;
+                        continue;
+                    }
+
+                    string rawValue = control is ComboBox
+                        ? Convert.ToString(((ComboBox)control).SelectedItem)
+                        : ((TextBox)control).Text.Trim();
+
+                    if (string.IsNullOrWhiteSpace(rawValue))
+                    {
+                        if (required)
+                        {
+                            MessageBox.Show(L("Fill every required field before running the command.", "필수 입력값을 모두 채운 뒤 실행하세요."), form.Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            return;
+                        }
+                        continue;
+                    }
+
+                    if (fieldType == "number")
+                    {
+                        double parsedNumber;
+                        if (!double.TryParse(rawValue, out parsedNumber))
+                        {
+                            MessageBox.Show(L("Number fields need a valid numeric value.", "숫자 필드는 올바른 숫자값이 필요합니다."), form.Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            return;
+                        }
+                        argsPayload[fieldName] = parsedNumber;
+                    }
+                    else
+                    {
+                        argsPayload[fieldName] = rawValue;
+                    }
+                }
+
+                var serializer = new JavaScriptSerializer();
+                serializer.MaxJsonLength = int.MaxValue;
+                if (RunRegistryAction(
+                    "commands-run",
+                    "--channel-id", registration.ChannelId,
+                    "--id", commandId,
+                    "--args-json", serializer.Serialize(argsPayload)
+                ))
+                {
+                    queued = true;
+                    MessageBox.Show(L("Command queued. Watch Discord for the result.", "명령을 큐에 넣었습니다. 결과는 Discord에서 확인하세요."), form.Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    form.Close();
+                }
+            };
+            form.Controls.Add(runBtn);
+
+            var cancelBtn = MakeDarkButton(L("Cancel", "취소"), 430, form.ClientSize.Height - 46, 72, 34, BgButton, FgWhite);
+            cancelBtn.Click += (s, e) => form.Close();
+            form.Controls.Add(cancelBtn);
+
+            form.ShowDialog();
+        }
+
+        return queued;
     }
 
     private void FetchReleaseNotes()
@@ -7489,7 +9766,7 @@ FooterDone:
 
                 var summaryBody = new Label()
                 {
-                    Text = totalRegistrations + " registered channel(s) | " + warningCount + " need attention | " + supportedCount + " specialized modes available",
+                    Text = totalRegistrations + " registered channel(s) | " + warningCount + " need attention | " + supportedCount + " extra modes available",
                     Left = 14, Top = 34, Width = btnWidth - 28, Height = 16,
                     Font = new Font(FontFamily.GenericSansSerif, 8.5f),
                     ForeColor = FgGray, BackColor = Color.Transparent

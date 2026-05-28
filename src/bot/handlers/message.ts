@@ -8,8 +8,8 @@ import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Readable } from "node:stream";
 import { L } from "../../utils/i18n.js";
-import { handleUsedMarketWatchMessage } from "../../domain/used-market-full.js";
-import { handleGithubAiReviewMessage } from "../../domain/github-ai-review.js";
+import { loadProjectCommandsManifest, parseProjectCommandArgs } from "../../project-contracts/commands-manifest.js";
+import { discordProjectTransport, enqueueDiscordCommand, enqueueDiscordUserMessage } from "../../project-contracts/discord-transport.js";
 
 const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
 const BLOCKED_EXTENSIONS = new Set([
@@ -18,6 +18,60 @@ const BLOCKED_EXTENSIONS = new Set([
   ".vbs", ".vbe", ".wsf", ".wsh",
 ]);
 const MAX_FILE_SIZE = 25 * 1024 * 1024;
+const FORCE_CODEX_SESSION_AGENT_TYPES = new Set(["github-ai-review"]);
+
+function shouldUseProjectRuntime(agentType: string | null | undefined): boolean {
+  return Boolean(agentType) && !FORCE_CODEX_SESSION_AGENT_TYPES.has(agentType);
+}
+
+function parseStructuredCommandMessage(projectPath: string, content: string): (
+  | { matched: false }
+  | { matched: true; commandId: string; args: Record<string, unknown> }
+  | { matched: true; error: string }
+) {
+  const trimmed = content.trim();
+  if (!trimmed.startsWith("!")) {
+    return { matched: false };
+  }
+
+  const manifest = loadProjectCommandsManifest(projectPath);
+  if (!manifest || manifest.commands.length === 0) {
+    return { matched: false };
+  }
+
+  const body = trimmed.slice(1).trim();
+  if (!body) {
+    return {
+      matched: true,
+      error: "Missing command id after `!`. Use `/command list` to see available project commands.",
+    };
+  }
+
+  const firstSpace = body.search(/\s/);
+  const commandId = firstSpace >= 0 ? body.slice(0, firstSpace).trim() : body;
+  const rawArgs = firstSpace >= 0 ? body.slice(firstSpace + 1).trim() : "";
+  const command = manifest.commands.find((entry) => entry.id === commandId);
+  if (!command) {
+    return {
+      matched: true,
+      error: `Unknown project command: \`${commandId}\`. Use \`/command list\` to see available commands.`,
+    };
+  }
+
+  const parsedArgs = parseProjectCommandArgs(command, rawArgs);
+  if (!parsedArgs.ok) {
+    return {
+      matched: true,
+      error: `${parsedArgs.error}\nUse \`/command list\` to check this command's expected inputs.`,
+    };
+  }
+
+  return {
+    matched: true,
+    commandId,
+    args: parsedArgs.args,
+  };
+}
 
 async function downloadAttachment(
   attachment: Attachment,
@@ -64,7 +118,7 @@ export async function handleMessage(message: Message): Promise<void> {
   const agentType = getChannelAgentType(message.channelId);
   const project = getProject(message.channelId);
   const agentProfile = agentType ? getAgentProfile(agentType) : null;
-  const allowsCodexMessages = Boolean(agentProfile?.allowsMessageTasks && project);
+  const allowsCodexMessages = Boolean(project) && (agentProfile?.allowsMessageTasks ?? true);
 
   if (!allowsCodexMessages) {
     return;
@@ -86,6 +140,15 @@ export async function handleMessage(message: Message): Promise<void> {
     const text = message.content.trim();
     if (text) {
       sessionManager.resolveCustomInput(message.channelId, text);
+      await message.react("✅");
+    }
+    return;
+  }
+
+  if (discordProjectTransport.hasPendingCustomInput(message.channelId)) {
+    const text = message.content.trim();
+    if (text) {
+      discordProjectTransport.resolveCustomInput(message.channelId, text);
       await message.react("✅");
     }
     return;
@@ -124,17 +187,46 @@ export async function handleMessage(message: Message): Promise<void> {
   if (!prompt) return;
 
   const channel = message.channel as TextChannel;
+  const attachments = [
+    ...imagePaths.map((filePath) => ({ filePath, kind: "image" as const })),
+    ...filePaths.map((filePath) => ({ filePath, kind: "file" as const })),
+  ];
 
-  if (agentType === "used-market-full") {
-    const handled = await handleUsedMarketWatchMessage(message, project.project_path);
-    if (handled) {
+  const structuredCommand = parseStructuredCommandMessage(project.project_path, message.content.trim());
+  if (structuredCommand.matched) {
+    if ("error" in structuredCommand) {
+      await message.reply(structuredCommand.error);
       return;
     }
+
+    const queued = enqueueDiscordCommand(project.project_path, {
+      channelId: message.channelId,
+      guildId: message.guildId ?? "",
+      userId: message.author.id,
+      commandId: structuredCommand.commandId,
+      args: structuredCommand.args,
+      attachments,
+    });
+
+    if (!queued) {
+      await message.reply("This project command is defined, but the Discord transport contract is missing. Add `.codex-discord/discord-transport.json` first.");
+      return;
+    }
+
+    await message.react("✅");
+    return;
   }
 
-  if (agentType === "github-ai-review") {
-    const handled = await handleGithubAiReviewMessage(message, project.project_path);
-    if (handled) {
+  if (shouldUseProjectRuntime(agentType)) {
+    const routedToProjectRuntime = await enqueueDiscordUserMessage(project.project_path, {
+      channelId: message.channelId,
+      guildId: message.guildId ?? "",
+      userId: message.author.id,
+      content: message.content.trim(),
+      renderedPrompt: prompt,
+      attachments,
+    });
+    if (routedToProjectRuntime) {
       return;
     }
   }

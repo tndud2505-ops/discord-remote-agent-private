@@ -33,7 +33,6 @@ describe("desktop registry", () => {
     expect(SUPPORTED_AGENT_SPECS.map((spec) => spec.type)).toEqual([
       "kiwoom",
       "image-to-video",
-      "used-market-full",
       "github-ai-review",
       "discord-controller",
       "frontend-ui",
@@ -44,30 +43,6 @@ describe("desktop registry", () => {
       .toContain("node dist/index.js daily");
     expect(SUPPORTED_AGENT_SPECS.find((spec) => spec.type === "discord-controller")?.entrypointHint)
       .toContain("win-start.bat --status");
-  });
-
-  it("detects a nested used-market runtime inside a docs workspace wrapper", () => {
-    const workspace = makeTempDir("desktop-used-market-");
-    const runtimeRoot = path.join(workspace, "used_market_gemini_cli_full_docs");
-    touch(path.join(runtimeRoot, "RESULT_CONTRACT.md"));
-    touch(path.join(runtimeRoot, "watcher_runtime", "README.md"));
-    touch(path.join(runtimeRoot, "MCP", "logic", "index.ts"));
-
-    const assessment = assessProjectRegistration({
-      channel_id: "channel-1",
-      guild_id: "guild-1",
-      project_path: workspace,
-      auto_approve: 0,
-      created_at: "2026-05-20 00:00:00",
-      agent_type: "used-market-full",
-      session_id: null,
-      status: "idle",
-      last_activity: "2026-05-20 01:00:00",
-    });
-
-    expect(assessment.selectedAgent.signalScore).toBeGreaterThan(0);
-    expect(assessment.selectedAgent.runtimeRoot).toBe(runtimeRoot);
-    expect(assessment.health).toBe("ok");
   });
 
   it("flags likely mismatches when the selected agent does not match the workspace signals", () => {
@@ -92,8 +67,8 @@ describe("desktop registry", () => {
     expect(assessment.bestMatch?.type).toBe("kiwoom");
     expect(assessment.warnings.join(" ")).toContain("Selected agent");
     expect(assessment.recommendedAction).toMatchObject({
-      type: "set-agent",
-      agentType: "kiwoom",
+      type: "clear-agent",
+      agentType: null,
     });
     expect(assessment.readiness.level).toBe("native-control-plane");
   });
@@ -278,7 +253,7 @@ describe("desktop registry", () => {
     expect(assessment.starterPrompt).toBe("run the tests and summarize any failures");
   });
 
-  it("warns when generic mode hides clear specialized runtime signals", () => {
+  it("keeps generic mode quiet even when hidden specialized runtime signals exist", () => {
     const workspace = makeTempDir("desktop-generic-mismatch-");
     touch(path.join(workspace, "docs", "process", "DISCORD_REMOTE_AUTOTRADE_RUNBOOK.md"));
     touch(path.join(workspace, "scripts", "discord_autotrade_ops.ps1"));
@@ -296,23 +271,18 @@ describe("desktop registry", () => {
       last_activity: null,
     });
 
-    expect(assessment.health).toBe("warning");
+    expect(assessment.health).toBe("ok");
     expect(assessment.bestMatch?.type).toBe("kiwoom");
     expect(assessment.bestFit.title).toContain("signals detected");
     expect(assessment.bestFit.summary).toContain("`kiwoom`");
     expect(assessment.modeAlignment).toMatchObject({
-      state: "optional-upgrade",
+      state: "aligned",
     });
-    expect(assessment.modeAlignment.title).toContain("kiwoom signals detected");
-    expect(assessment.warnings.join(" ")).toContain("generic mode");
-    expect(assessment.recommendedAction).toMatchObject({
-      type: "set-agent",
-      agentType: "kiwoom",
-      discordCommand: "/agent set type:kiwoom",
-    });
-    expect(assessment.nextAction).toContain("Switch this channel to `kiwoom` mode");
-    expect(assessment.discordTargetSummary).toContain("standard Codex workspace flow today");
-    expect(assessment.discordTargetSummary).toContain("switch to `kiwoom`");
+    expect(assessment.modeAlignment.title).toContain("generic mode fits this workspace");
+    expect(assessment.warnings).toHaveLength(0);
+    expect(assessment.recommendedAction).toBeNull();
+    expect(assessment.nextAction).toContain("Use the detected runtime root first");
+    expect(assessment.discordTargetSummary).toContain("standard Codex workspace flow");
     expect(assessment.runtimeContractSummary).toContain(`Runtime contract root: ${workspace}`);
   });
 
@@ -420,8 +390,8 @@ describe("desktop registry", () => {
     expect(assessment.modeAlignment).toMatchObject({
       state: "mismatch",
     });
-    expect(assessment.modeAlignment.title).toContain("stronger kiwoom workspace fit");
-    expect(assessment.modeAlignment.summary).toContain("strongest workspace signals disagree");
+    expect(assessment.modeAlignment.title).toContain("no supporting workspace signals");
+    expect(assessment.modeAlignment.summary).toContain("does not currently show matching runtime signals");
     expect(assessment.readiness.signalsSummary).toContain("Kiwom Auto Trader hints");
   });
 

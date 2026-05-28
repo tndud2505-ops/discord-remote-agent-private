@@ -4,7 +4,6 @@ import type { ChannelAgentType } from "../db/types.js";
 export const BUILT_IN_AGENT_TYPES = [
   "kiwoom",
   "image-to-video",
-  "used-market-full",
   "github-ai-review",
   "discord-controller",
   "frontend-ui",
@@ -23,6 +22,7 @@ export interface AgentCatalogEntry {
   signalPaths: string[];
   isBuiltIn: boolean;
   autoDetectable: boolean;
+  visibleInPicker: boolean;
 }
 
 function appendPromptOverride(promptLines: string[], promptText: string | null | undefined): string[] {
@@ -49,6 +49,14 @@ function buildCustomPromptLines(type: string, label: string, description: string
   ], promptText);
 }
 
+function readPromptOverrideText(agentType: ChannelAgentType): string | null {
+  try {
+    return getAgentPromptOverride(agentType)?.prompt_text ?? null;
+  } catch {
+    return null;
+  }
+}
+
 const BUILT_IN_AGENT_CATALOG: AgentCatalogEntry[] = [
   {
     type: "kiwoom",
@@ -73,6 +81,7 @@ const BUILT_IN_AGENT_CATALOG: AgentCatalogEntry[] = [
     ],
     isBuiltIn: true,
     autoDetectable: true,
+    visibleInPicker: true,
   },
   {
     type: "image-to-video",
@@ -96,29 +105,7 @@ const BUILT_IN_AGENT_CATALOG: AgentCatalogEntry[] = [
     ],
     isBuiltIn: true,
     autoDetectable: true,
-  },
-  {
-    type: "used-market-full",
-    label: "Used Market Full",
-    description: "Used-market collector and recommender for secondhand pricing, comps, and buy/sell guidance.",
-    allowsMessageTasks: true,
-    promptLines: [
-      "You are the used-market full agent for this channel.",
-      "Prefer the project's own CLI, watcher runtime, and merge/result artifacts over one-off scripts.",
-      "Use watcher_runtime/README.md, MCP/logic/index.ts, and RESULT_CONTRACT.md to stay aligned with the project contract.",
-      "Collect secondhand market comparables, normalize price ranges, identify outliers, and recommend buy/sell targets.",
-      "State clearly when a recommendation is based on sparse comps or incomplete listings.",
-      "Before posting listings, sending messages, or using authenticated marketplace actions, ask for explicit approval through request_user_input.",
-    ],
-    promptText: null,
-    entrypointHint: "node dist/MCP/logic/index.js search --site <site> --keyword <term>",
-    signalPaths: [
-      "RESULT_CONTRACT.md",
-      "watcher_runtime/README.md",
-      "MCP/logic/index.ts",
-    ],
-    isBuiltIn: true,
-    autoDetectable: true,
+    visibleInPicker: true,
   },
   {
     type: "github-ai-review",
@@ -142,6 +129,7 @@ const BUILT_IN_AGENT_CATALOG: AgentCatalogEntry[] = [
     ],
     isBuiltIn: true,
     autoDetectable: true,
+    visibleInPicker: false,
   },
   {
     type: "discord-controller",
@@ -165,6 +153,7 @@ const BUILT_IN_AGENT_CATALOG: AgentCatalogEntry[] = [
     ],
     isBuiltIn: true,
     autoDetectable: true,
+    visibleInPicker: true,
   },
   {
     type: "frontend-ui",
@@ -192,11 +181,12 @@ const BUILT_IN_AGENT_CATALOG: AgentCatalogEntry[] = [
     ],
     isBuiltIn: true,
     autoDetectable: true,
+    visibleInPicker: true,
   },
 ];
 
 function buildCustomAgentEntry(type: string, label: string, description: string): AgentCatalogEntry {
-  const promptOverride = getAgentPromptOverride(type)?.prompt_text ?? null;
+  const promptOverride = readPromptOverrideText(type);
   return {
     type,
     label,
@@ -208,6 +198,7 @@ function buildCustomAgentEntry(type: string, label: string, description: string)
     signalPaths: [],
     isBuiltIn: false,
     autoDetectable: false,
+    visibleInPicker: true,
   };
 }
 
@@ -222,6 +213,10 @@ export function listAgentCatalog(): AgentCatalogEntry[] {
   return [...BUILT_IN_AGENT_CATALOG, ...customAgents];
 }
 
+export function listUserFacingAgentCatalog(): AgentCatalogEntry[] {
+  return [];
+}
+
 export function listAssignableAgentTypes(): ChannelAgentType[] {
   return listAgentCatalog().map((agent) => agent.type);
 }
@@ -229,7 +224,7 @@ export function listAssignableAgentTypes(): ChannelAgentType[] {
 export function getAgentCatalogEntry(agentType: ChannelAgentType): AgentCatalogEntry | null {
   const builtIn = BUILT_IN_AGENT_CATALOG.find((agent) => agent.type === agentType);
   if (builtIn) {
-    const promptOverride = getAgentPromptOverride(agentType)?.prompt_text ?? null;
+    const promptOverride = readPromptOverrideText(agentType);
     return {
       ...builtIn,
       promptLines: appendPromptOverride(builtIn.promptLines, promptOverride),

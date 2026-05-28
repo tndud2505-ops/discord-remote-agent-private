@@ -27,9 +27,9 @@ function buildModeDecisionGuide(readinessLevel: "generic" | "guided" | "native-c
   ];
 
   if (readinessLevel === "native-control-plane") {
-    lines.push("`Native control plane` = the folder already looks opinionated enough that `/agent set` may be worth using for that project-specific runtime.");
+    lines.push("`Native control plane` = the folder already looks opinionated enough that the desktop UI may be worth using for a project-specific runtime.");
   } else {
-    lines.push("`Native control plane` = only switch with `/agent set` when the project truly has its own runtime contract or control-plane workflow.");
+    lines.push("`Native control plane` = only switch from the desktop UI when the project truly has its own runtime contract or control-plane workflow.");
   }
 
   return lines.join("\n");
@@ -136,10 +136,12 @@ export async function execute(
       name: "Next step",
       value: [
         assessment.nextAction,
-        assessment.recommendedAction?.discordCommand
+        assessment.recommendedAction?.type === "clear-agent" && assessment.recommendedAction.discordCommand
           ? `Discord fix command: \`${assessment.recommendedAction.discordCommand}\``
+          : assessment.recommendedAction?.type === "set-agent" && (assessment.recommendedAction.agentType ?? assessment.bestMatch?.type)
+            ? `Desktop mode suggestion: switch to \`${assessment.recommendedAction.agentType ?? assessment.bestMatch?.type}\` only if this workspace truly needs its own runtime.`
           : "You can send a normal message in this channel right away to start using the workspace.",
-      ].join("\n"),
+      ].filter((line): line is string => Boolean(line)).join("\n"),
       inline: false,
     },
     {
@@ -157,8 +159,9 @@ export async function execute(
   ];
 
   if (assessment.warnings.length > 0) {
-    const suggestedCommand = assessment.recommendedAction?.type === "set-agent" && assessment.recommendedAction.agentType
-      ? `Run \`/agent set type:${assessment.recommendedAction.agentType}\` in this channel if you want Discord to follow that project-native runtime.`
+    const suggestedAgentType = assessment.recommendedAction?.agentType ?? assessment.bestMatch?.type;
+    const suggestedCommand = assessment.recommendedAction?.type === "set-agent" && suggestedAgentType
+      ? `Desktop suggestion: switch to \`${suggestedAgentType}\` only if this workspace really needs its own runtime.`
       : "Review the current workspace signals before selecting a specialized runtime.";
     fields.push({
       name: "Workspace signal",

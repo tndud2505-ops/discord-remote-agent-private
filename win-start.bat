@@ -252,9 +252,11 @@ exit /b 1
 :stop_bot
 taskkill /im CodexBot.exe /f >nul 2>&1
 taskkill /im node.exe /fi "WINDOWTITLE eq CodexDiscordBot" /f >nul 2>&1
-if exist "%SCRIPT_DIR%\.bot.lock" (
-    for /f %%p in (%SCRIPT_DIR%\.bot.lock) do (
-        powershell -NoProfile -ExecutionPolicy Bypass -Command "Stop-Process -Id %%p -Force -ErrorAction SilentlyContinue"
+call :read_lock_pid
+if not errorlevel 1 if defined LOCK_PID (
+    call :lock_pid_is_bot_process >nul 2>&1
+    if not errorlevel 1 (
+        powershell -NoProfile -ExecutionPolicy Bypass -Command "Stop-Process -Id !LOCK_PID! -Force -ErrorAction SilentlyContinue"
     )
 )
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
@@ -266,10 +268,32 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
 del "%SCRIPT_DIR%\.bot.lock" >nul 2>&1
 exit /b 0
 
+:read_lock_pid
+set "LOCK_PID="
+if not exist "%SCRIPT_DIR%\.bot.lock" exit /b 1
+for /f "usebackq delims=" %%p in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "$path = '%SCRIPT_DIR%\.bot.lock'; try { $raw = Get-Content -LiteralPath $path -Raw -ErrorAction Stop; $trim = $raw.Trim(); if (-not $trim) { exit 1 }; if ($trim -match '^\d+$') { Write-Output $trim; exit 0 }; $payload = $trim | ConvertFrom-Json -ErrorAction Stop; if ($null -eq $payload.pid) { exit 1 }; Write-Output ([int]$payload.pid); exit 0 } catch { exit 1 }"`) do (
+    set "LOCK_PID=%%p"
+)
+if defined LOCK_PID exit /b 0
+exit /b 1
+
+:lock_pid_is_bot_process
+if not defined LOCK_PID exit /b 1
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+    "$p = Get-CimInstance Win32_Process -Filter ""ProcessId = !LOCK_PID!"" -ErrorAction SilentlyContinue;" ^
+    "if (-not $p) { exit 1 }" ^
+    "$name = (($p.Name | Out-String).Trim()).ToLower();" ^
+    "$cmd = ($p.CommandLine | Out-String).Trim();" ^
+    "$ws = [regex]::Escape('%SCRIPT_DIR%');" ^
+    "$isBot = (($name -match 'node|bun|codexbot') -and $cmd -match $ws -and $cmd -match 'dist[\\/]index\.js');" ^
+    "if ($isBot) { exit 0 } else { exit 1 }"
+exit /b %errorlevel%
+
 :is_running
 if exist "%SCRIPT_DIR%\.bot.lock" (
-    for /f %%p in (%SCRIPT_DIR%\.bot.lock) do (
-        powershell -NoProfile -ExecutionPolicy Bypass -Command "try { Get-Process -Id %%p -ErrorAction Stop > $null; exit 0 } catch { exit 1 }"
+    call :read_lock_pid
+    if not errorlevel 1 if defined LOCK_PID (
+        call :lock_pid_is_bot_process >nul 2>&1
         if not errorlevel 1 exit /b 0
     )
     del "%SCRIPT_DIR%\.bot.lock" >nul 2>&1

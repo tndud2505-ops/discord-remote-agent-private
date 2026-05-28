@@ -100,7 +100,7 @@ describe("/agent status", () => {
     expect(embed.data.description).toContain("Generic mode is the safest default for ordinary repos");
     expect(embed.data.description).toContain("Mode fit: **Aligned: generic mode fits this workspace**");
     expect(embed.data.description).toContain("Generic mode is the right default for this workspace today.");
-    expect(embed.data.description).toContain("You can keep using this workspace without choosing a specialized mode");
+    expect(embed.data.description).toContain("You can keep using this workspace without any extra mode");
     expect(embed.data.description).toContain("Project readiness: **Generic project: usable with zero custom integration**");
     expect(embed.data.description).toContain("Workspace signals: Signals detected: no specialized runtime files detected");
     expect(embed.data.description).toContain("Best for right now: repo tours, code edits, tests/builds, and ordinary commands. No repo-side runtime contract is required.");
@@ -200,7 +200,7 @@ describe("/agent status", () => {
     expect(embed.data.description).toContain("Workspace warning:");
     expect(embed.data.description).toContain("Why this fix helps: Replace the selected agent.");
     expect(embed.data.description).toContain("Next action: Switch this channel to `kiwoom` mode so Discord follows the workspace's detected runtime.");
-    expect(embed.data.description).toContain("Do this now: run `/agent set type:kiwoom`");
+    expect(embed.data.description).toContain("Desktop suggestion: if this channel really needs a specialized runtime, switch it to `kiwoom` from the tray UI.");
     expect(embed.data.description).toContain("First Discord message to try: `check the runtime status and summarize what this workspace controls`");
   });
 });

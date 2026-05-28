@@ -166,10 +166,8 @@ For setup screenshots and the full step-by-step install guide, see [SETUP.md](SE
 | `/unregister` | Remove the channel-to-project mapping |
 | `/status` | Show registered project status across the server |
 | `/stop` | Interrupt the current Codex turn in this channel |
-| `/agent set type:<kiwoom\|image-to-video\|used-market-full\|github-ai-review>` | Select the specialized agent role for this channel when needed |
 | `/agent clear` | Return the channel to generic mode and restate a safe first prompt |
 | `/agent status` | Show the selected agent role, mode fit, and a low-confusion first prompt |
-| `/agent list` | Explain generic mode and list the specialized agent roles |
 | `/help` | Show a quick Discord-side usage guide |
 | `/purge <count> <scope>` | Bulk-delete recent Discord messages in this channel |
 
@@ -179,12 +177,11 @@ For setup screenshots and the full step-by-step install guide, see [SETUP.md](SE
 2. Pick or type a project folder under `BASE_PROJECT_DIR`.
 3. For a normal code project, send a message right away like `analyze this project` or `run the tests`.
    If you just registered a brand-new or empty folder, start with `inspect this folder and suggest the first setup steps` instead.
-4. Optional: run `/agent list` if you want a quick reminder that generic mode is the default and specialized modes are only for projects with their own runtime contract.
+4. Generic mode is the default. Ask for lists or valid JSON directly in chat when you need structured output.
 5. Read the `/register` response:
    it now separates `Assigned mode`, `Mode fit`, and `Project readiness`, shows the exact `/agent set` or `/agent clear` command when the workspace signals suggest a safer mode change, and suggests a concrete first Discord message to try for that workspace.
-6. Optional: run `/agent set type:<kiwoom|image-to-video|used-market-full|github-ai-review>` if the workspace matches one of those specialized runtimes.
-7. If a channel was specialized earlier but no longer needs that runtime, run `/agent clear` to return it to generic mode.
-8. Continue with normal channel messages such as `check Kiwoom status` or `watch this used-market target`.
+6. If a channel was specialized earlier but no longer needs that runtime, run `/agent clear` to return it to generic mode.
+7. Continue with normal channel messages such as `check Kiwoom status`, `analyze this repo`, `compare these tools`, or `return the answer as JSON`.
 9. If Codex wants to run a command, edit files, or ask a decision question, respond in Discord.
 
 Cleanup tip:
@@ -240,7 +237,7 @@ This project is built around Codex app-server sessions:
 - if a stored thread can no longer be resumed, the bot clears it and starts fresh on the next message
 
 That keeps Discord usage simple: register the project, then continue with normal messages in the same channel.
-If the workspace matches a specialized runtime, select that agent; otherwise generic projects can be used immediately after `/register`.
+If the workspace matches an extra runtime, select that agent; otherwise generic projects can be used immediately after `/register`.
 
 Practical note:
 

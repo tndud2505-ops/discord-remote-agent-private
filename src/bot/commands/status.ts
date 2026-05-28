@@ -24,6 +24,7 @@ const IMPORTANT_STATUS_PREFIXES = [
   "Workspace warning:",
   "Recommended fix:",
   "Fix now:",
+  "Mode suggestion:",
   "Optional fix:",
 ];
 
@@ -67,6 +68,24 @@ function fitDiscordFieldValue(lines: string[]): string {
   return truncateStatusLine(fitted, DISCORD_FIELD_VALUE_LIMIT);
 }
 
+function buildRecommendedStatusLine(assessment: ReturnType<typeof assessProjectRegistration>): string | null {
+  const suggestedAgentType = assessment.recommendedAction?.agentType ?? assessment.bestMatch?.type;
+
+  if (assessment.recommendedAction?.type === "clear-agent" && assessment.recommendedAction.discordCommand) {
+    return `Recommended fix: run \`${assessment.recommendedAction.discordCommand}\` in this channel.`;
+  }
+
+  if (assessment.recommendedAction?.type === "set-agent" && suggestedAgentType) {
+    return `Mode suggestion: switch this workspace to \`${suggestedAgentType}\` from the desktop UI only if it truly needs a specialized runtime.`;
+  }
+
+  if (assessment.bestMatch?.type && !assessment.selectedAgentType) {
+    return `Optional fix: use the desktop UI if this workspace should follow the specialized \`${assessment.bestMatch.type}\` runtime.`;
+  }
+
+  return null;
+}
+
 export const data = new SlashCommandBuilder()
   .setName("status")
   .setDescription("Show status of all registered project sessions");
@@ -90,7 +109,7 @@ export async function execute(
     .setDescription(
       [
         "Generic mode is the default for normal repos.",
-        "Use a specialized mode only when the workspace clearly exposes its own runtime contract.",
+        "Generic mode can still handle structured list or JSON answers. Use another mode only when the workspace clearly exposes its own runtime contract.",
       ].join("\n"),
     )
     .setTimestamp();
@@ -154,11 +173,9 @@ export async function execute(
 
     if (assessment.warnings.length > 0) {
       statusLines.push(`Workspace warning: ${assessment.warnings[0]}`);
-      if (assessment.recommendedAction?.discordCommand) {
-        const fixPrefix = assessment.recommendedAction.type === "clear-agent" ? "Fix now" : "Recommended fix";
-        statusLines.push(`${fixPrefix}: run \`${assessment.recommendedAction.discordCommand}\` in this channel.`);
-      } else if (assessment.bestMatch?.type && !assessment.selectedAgentType) {
-        statusLines.push(`Optional fix: run \`/agent set type:${assessment.bestMatch.type}\` only if this channel should follow that specialized runtime.`);
+      const recommendedLine = buildRecommendedStatusLine(assessment);
+      if (recommendedLine) {
+        statusLines.push(recommendedLine);
       }
     }
 

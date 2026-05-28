@@ -48,10 +48,11 @@ describe("Windows tray startup supervision", () => {
     expect(traySource).toContain("--fresh-session");
   });
 
-  it("splits the live tray control panel into minimal connect and agent tabs", () => {
+  it("splits the live tray control panel into minimal connect, commands, and agent tabs", () => {
     expect(traySource).toContain("activeControlPanelTab");
     expect(traySource).toContain("AddMinimalControlPanelTabs");
     expect(traySource).toContain("Connect");
+    expect(traySource).toContain("Commands");
     expect(traySource).toContain("Modes");
   });
 
@@ -91,6 +92,31 @@ describe("Windows tray startup supervision", () => {
     expect(traySource).toContain("Mode Description");
   });
 
+  it("lets operators define and run project commands from the tray dashboard", () => {
+    expect(traySource).toContain("AddMinimalCommandCatalogPanel");
+    expect(traySource).toContain("Add Command");
+    expect(traySource).toContain("Run Command");
+    expect(traySource).toContain("commands-read");
+    expect(traySource).toContain("commands-upsert");
+    expect(traySource).toContain("commands-delete");
+    expect(traySource).toContain("commands-run");
+    expect(traySource).toContain("commands.json");
+  });
+
+  it("shows starter command templates in the tray so operators do not begin from a blank screen", () => {
+    expect(traySource).toContain("Starter Templates");
+    expect(traySource).toContain("Use Template");
+    expect(traySource).toContain("runtime.status");
+    expect(traySource).toContain("build.run");
+    expect(traySource).toContain("watch.add");
+  });
+
+  it("makes the command editor explain ids and field entry more clearly", () => {
+    expect(traySource).toContain("Start with a dotted id like `watch.add`.");
+    expect(traySource).toContain("Leave Fields empty when the command should run without inputs.");
+    expect(traySource).toContain("Field types: string, number, boolean, choice.");
+  });
+
   it("keeps settings focused on required runtime fields and simple toggles", () => {
     expect(traySource).toContain("Discord Bot Token");
     expect(traySource).toContain("Discord Server ID");
@@ -115,6 +141,18 @@ describe("Windows tray startup supervision", () => {
     const isRunning = extractMethod("IsRunning");
 
     expect(isRunning).not.toContain("catch { return true; }");
+  });
+
+  it("parses JSON and legacy lock files before probing the pid", () => {
+    expect(winStartSource).toContain(":read_lock_pid");
+    expect(winStartSource).toContain("ConvertFrom-Json");
+    expect(winStartSource).not.toContain("for /f %%p in (%SCRIPT_DIR%\\.bot.lock)");
+  });
+
+  it("verifies the lock pid still belongs to this workspace bot before treating it as running", () => {
+    expect(winStartSource).toContain(":lock_pid_is_bot_process");
+    expect(winStartSource).toContain("node|bun|codexbot");
+    expect(winStartSource).toContain("dist[\\\\/]index\\.js");
   });
 
   it("prefers the .NET v4 compiler when rebuilding the tray", () => {

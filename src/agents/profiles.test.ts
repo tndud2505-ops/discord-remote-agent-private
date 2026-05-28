@@ -6,7 +6,6 @@ describe("agent profiles", () => {
     expect(PRIMARY_AGENT_TYPES).toEqual([
       "kiwoom",
       "image-to-video",
-      "used-market-full",
       "github-ai-review",
       "discord-controller",
       "frontend-ui",
@@ -18,12 +17,6 @@ describe("agent profiles", () => {
     expect(profile.type).toBe("kiwoom");
     expect(profile.allowsMessageTasks).toBe(true);
     expect(profile.promptLines.join(" ")).toContain("Kiwoom");
-  });
-
-  it("returns a profile for used-market-full", () => {
-    const profile = getAgentProfile("used-market-full");
-    expect(profile.type).toBe("used-market-full");
-    expect(profile.allowsMessageTasks).toBe(true);
   });
 
   it("returns a profile for GitHub AI review", () => {

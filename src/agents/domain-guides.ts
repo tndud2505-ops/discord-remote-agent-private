@@ -37,21 +37,6 @@ const KIWOM_GUIDE = [
   KIWOM_RUNTIME_SAFETY,
 ].join("\n");
 
-const USED_MARKET_GUIDE = [
-  "Project-native control plane:",
-  "- Primary CLI entrypoint: dist/MCP/logic/index.js",
-  "- Source command router: MCP/logic/index.ts",
-  "- Watcher runtime: watcher_runtime/orchestrator/watcher.py",
-  "- Watcher docs: watcher_runtime/README.md",
-  "- Result contract: RESULT_CONTRACT.md",
-  "- Merge/result source of truth: merge/result/<module>/<run-id>/",
-  "- Optional read API: web-backend/logic/server.ts",
-  "Recommended workflow:",
-  "- Prefer the project's CLI, watcher runtime, and merge/result artifacts over one-off scripts.",
-  "- Use message tasks to decide which CLI or watcher flow fits best, then summarize the chosen run id and artifacts.",
-  "- For long-running collection or watcher flows, monitor state/*.json, results/*.json, and comm/final_message.json and report milestones.",
-].join("\n");
-
 const IMAGE_TO_VIDEO_GUIDE = [
   "Project-native control plane:",
   "- Workspace operating guide: AGENT.md and MASTER_WORKFLOW.md",
@@ -75,8 +60,13 @@ const GITHUB_AI_REVIEW_GUIDE = [
   "- Review history: state/review-history.json",
   "Recommended workflow:",
   "- Run the runtime only when the user asks for today's GitHub AI-agent review.",
+  "- For an actual review request, infer the CLI flags from the user's wording and run the project-native command yourself instead of asking the controller for a separate bridge.",
+  "- Use this command shape when you need structured review data: node dist/index.js daily --limit <n> --repeat-days <days> --period <today|week|month|all> --focus <all|mcp|coding-agent|workflow|multi-agent> --ranking <stars-first|fresh-first> --request \"<user request>\" --json.",
+  "- If the user is only changing guidance, ranking policy, or prompt wording, stay inside the controller repo and do not run the review runtime.",
   "- Let the runtime collect, rank, and de-duplicate candidates before writing the review.",
   "- Treat the candidate JSON as authoritative for stars, forks, topics, descriptions, README excerpts, and warnings.",
+  "- For help or usage questions, answer with natural-language examples first instead of running the runtime immediately.",
+  "- If the runtime is missing or unbuilt, report the exact path and the build command needed instead of silently falling back.",
   "- Keep Discord output concise: why hot, useful for what, and one caution per repository.",
 ].join("\n");
 
@@ -113,8 +103,6 @@ export function getDomainGuide(agentType: ChannelAgentType | null | undefined): 
   switch (agentType) {
     case "kiwoom":
       return KIWOM_GUIDE;
-    case "used-market-full":
-      return USED_MARKET_GUIDE;
     case "image-to-video":
       return IMAGE_TO_VIDEO_GUIDE;
     case "github-ai-review":

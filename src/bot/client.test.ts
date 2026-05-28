@@ -21,6 +21,8 @@ describe("Discord command registration", () => {
       "unregister",
       "status",
       "stop",
+      "reset-session",
+      "command",
       "help",
       "agent",
       "clear-chat",

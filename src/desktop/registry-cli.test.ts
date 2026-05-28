@@ -1,4 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 const {
   clearAgentPromptOverride,
@@ -79,6 +82,8 @@ vi.mock("../db/database.js", () => ({
 import { runRegistryCli } from "./registry-cli.js";
 
 describe("registry CLI", () => {
+  const tempDirs: string[] = [];
+
   beforeEach(() => {
     clearAgentPromptOverride.mockReset();
     initDatabase.mockReset();
@@ -114,6 +119,12 @@ describe("registry CLI", () => {
     upsertWorkspaceProfile.mockReset();
     upsertCustomAgent.mockReset();
     upsertChannelAgent.mockReset();
+  });
+
+  afterEach(() => {
+    while (tempDirs.length > 0) {
+      fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+    }
   });
 
   it("opens the controller database in read-only mode for snapshot requests", () => {
@@ -215,13 +226,13 @@ describe("registry CLI", () => {
       auto_approve: 0,
       created_at: "2026-05-21 00:00:00",
     });
-    getChannelAgentOverrideType.mockReturnValue("used-market-full");
+    getChannelAgentOverrideType.mockReturnValue("github-ai-review");
     getWorkspaceProfile.mockReturnValue({
       workspace_key: "c:\\projects\\old",
       project_path: "C:\\Projects\\old",
       label: "old",
-      default_agent_type: "used-market-full",
-      allowed_agent_types: ["used-market-full"],
+      default_agent_type: "github-ai-review",
+      allowed_agent_types: ["github-ai-review"],
       created_at: "2026-05-21 00:00:00",
       updated_at: "2026-05-21 00:00:00",
     });
@@ -509,5 +520,179 @@ describe("registry CLI", () => {
     expect(clearChannelAgent).toHaveBeenCalledWith("channel-1");
     expect(clearSession).toHaveBeenCalledWith("channel-1");
     expect(deleteCustomAgent).not.toHaveBeenCalled();
+  });
+
+  it("reads project commands from .codex-discord/commands.json through the registry CLI", () => {
+    initDatabase.mockImplementation(() => {});
+    const projectPath = fs.mkdtempSync(path.join(os.tmpdir(), "registry-cli-commands-read-"));
+    tempDirs.push(projectPath);
+    fs.mkdirSync(path.join(projectPath, ".codex-discord"), { recursive: true });
+    fs.writeFileSync(
+      path.join(projectPath, ".codex-discord", "commands.json"),
+      JSON.stringify({
+        version: 1,
+        commands: [
+          {
+            id: "runtime.status",
+            label: "Runtime Status",
+            description: "Show the runtime status",
+            fields: [],
+          },
+        ],
+      }, null, 2),
+    );
+    getProject.mockReturnValue({
+      channel_id: "channel-1",
+      guild_id: "guild-1",
+      project_path: projectPath,
+      auto_approve: 0,
+      created_at: "2026-05-21 00:00:00",
+    });
+
+    const result = runRegistryCli([
+      "commands-read",
+      "--channel-id",
+      "channel-1",
+    ]);
+
+    expect(result).toMatchObject({
+      ok: true,
+      projectPath,
+      manifest: {
+        version: 1,
+        commands: [
+          {
+            id: "runtime.status",
+            label: "Runtime Status",
+          },
+        ],
+      },
+    });
+  });
+
+  it("upserts and deletes project commands through the registry CLI without touching controller code", () => {
+    initDatabase.mockImplementation(() => {});
+    const projectPath = fs.mkdtempSync(path.join(os.tmpdir(), "registry-cli-commands-write-"));
+    tempDirs.push(projectPath);
+    getProject.mockReturnValue({
+      channel_id: "channel-1",
+      guild_id: "guild-1",
+      project_path: projectPath,
+      auto_approve: 0,
+      created_at: "2026-05-21 00:00:00",
+    });
+
+    const upsertResult = runRegistryCli([
+      "commands-upsert",
+      "--channel-id",
+      "channel-1",
+      "--id",
+      "watch.add",
+      "--label",
+      "Add Watch",
+      "--description",
+      "Add a market watch rule",
+      "--fields-json",
+      JSON.stringify([
+        {
+          name: "category",
+          type: "choice",
+          required: true,
+          options: ["gpu", "cpu"],
+        },
+      ]),
+    ]);
+
+    expect(upsertResult).toMatchObject({ ok: true });
+
+    const manifestPath = path.join(projectPath, ".codex-discord", "commands.json");
+    const manifestAfterUpsert = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    expect(manifestAfterUpsert.commands).toHaveLength(1);
+    expect(manifestAfterUpsert.commands[0]).toMatchObject({
+      id: "watch.add",
+      label: "Add Watch",
+    });
+
+    const deleteResult = runRegistryCli([
+      "commands-delete",
+      "--channel-id",
+      "channel-1",
+      "--id",
+      "watch.add",
+    ]);
+
+    expect(deleteResult).toMatchObject({ ok: true });
+    const manifestAfterDelete = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    expect(manifestAfterDelete.commands).toEqual([]);
+  });
+
+  it("queues a fixed command payload into the project inbox through the registry CLI", () => {
+    initDatabase.mockImplementation(() => {});
+    const projectPath = fs.mkdtempSync(path.join(os.tmpdir(), "registry-cli-commands-run-"));
+    tempDirs.push(projectPath);
+    fs.mkdirSync(path.join(projectPath, ".codex-discord"), { recursive: true });
+    fs.writeFileSync(
+      path.join(projectPath, ".codex-discord", "commands.json"),
+      JSON.stringify({
+        version: 1,
+        commands: [
+          {
+            id: "watch.add",
+            label: "Add Watch",
+            description: "Add a market watch rule",
+            fields: [
+              {
+                name: "category",
+                type: "choice",
+                required: true,
+                options: ["gpu", "cpu"],
+              },
+              {
+                name: "price",
+                type: "number",
+                required: true,
+              },
+            ],
+          },
+        ],
+      }, null, 2),
+    );
+    fs.writeFileSync(
+      path.join(projectPath, ".codex-discord", "discord-transport.json"),
+      JSON.stringify({ version: 1 }, null, 2),
+    );
+    getProject.mockReturnValue({
+      channel_id: "channel-1",
+      guild_id: "guild-1",
+      project_path: projectPath,
+      auto_approve: 0,
+      created_at: "2026-05-21 00:00:00",
+    });
+
+    const result = runRegistryCli([
+      "commands-run",
+      "--channel-id",
+      "channel-1",
+      "--id",
+      "watch.add",
+      "--args-json",
+      JSON.stringify({
+        category: "gpu",
+        price: 500000,
+      }),
+    ]);
+
+    expect(result).toMatchObject({ ok: true });
+    const inboxDir = path.join(projectPath, ".codex-discord", "inbox", "pending");
+    const files = fs.readdirSync(inboxDir);
+    expect(files).toHaveLength(1);
+
+    const payload = JSON.parse(fs.readFileSync(path.join(inboxDir, files[0]), "utf8"));
+    expect(payload.kind).toBe("command");
+    expect(payload.commandId).toBe("watch.add");
+    expect(payload.args).toEqual({
+      category: "gpu",
+      price: 500000,
+    });
   });
 });

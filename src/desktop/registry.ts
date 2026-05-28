@@ -28,6 +28,7 @@ export interface SupportedAgentSpec {
   signalPaths: string[];
   isBuiltIn: boolean;
   autoDetectable: boolean;
+  visibleInPicker: boolean;
 }
 
 export interface AgentSignalAssessment {
@@ -115,6 +116,7 @@ function getSupportedAgentSpecs(): SupportedAgentSpec[] {
     signalPaths: agent.signalPaths,
     isBuiltIn: agent.isBuiltIn,
     autoDetectable: agent.autoDetectable,
+    visibleInPicker: agent.visibleInPicker,
   }));
 }
 
@@ -127,6 +129,7 @@ export const SUPPORTED_AGENT_SPECS: SupportedAgentSpec[] = listBuiltInAgentCatal
   signalPaths: agent.signalPaths,
   isBuiltIn: agent.isBuiltIn,
   autoDetectable: agent.autoDetectable,
+  visibleInPicker: agent.visibleInPicker,
 }));
 
 function pathExists(filePath: string): boolean {
@@ -267,6 +270,10 @@ function assessAgentAtPath(projectPath: string, spec: SupportedAgentSpec): Agent
 function findSpec(agentType: ChannelAgentType | null): SupportedAgentSpec | null {
   if (!agentType) return null;
   return getSupportedAgentSpecs().find((spec) => spec.type === agentType) ?? null;
+}
+
+function isUserFacingSpec(spec: SupportedAgentSpec | null): boolean {
+  return Boolean(spec?.visibleInPicker && !spec?.isBuiltIn);
 }
 
 function uniqueAgentTypes(values: Array<ChannelAgentType | null | undefined>): ChannelAgentType[] {
@@ -450,19 +457,20 @@ function buildAvailableAgentTypes(
   bestMatch: AgentSignalAssessment | null,
 ): ChannelAgentType[] {
   const explicit = Array.isArray(row.workspace_allowed_agent_types) ? row.workspace_allowed_agent_types : [];
+  const filteredExplicit = explicit.filter((value) => isUserFacingSpec(findSpec(value)));
   if (explicit.length > 0) {
     return uniqueAgentTypes([
-      ...explicit,
-      row.workspace_default_agent_type,
-      row.channel_override_agent_type,
-      hasStrongRuntimeSignals(bestMatch) ? bestMatch?.type ?? null : null,
+      ...filteredExplicit,
+      isUserFacingSpec(findSpec(row.workspace_default_agent_type)) ? row.workspace_default_agent_type : null,
+      isUserFacingSpec(findSpec(row.channel_override_agent_type)) ? row.channel_override_agent_type : null,
+      hasStrongRuntimeSignals(bestMatch) && isUserFacingSpec(findSpec(bestMatch?.type ?? null)) ? bestMatch?.type ?? null : null,
     ]);
   }
 
   return uniqueAgentTypes([
-    row.workspace_default_agent_type,
-    row.channel_override_agent_type,
-    hasStrongRuntimeSignals(bestMatch) ? bestMatch?.type ?? null : null,
+    isUserFacingSpec(findSpec(row.workspace_default_agent_type)) ? row.workspace_default_agent_type : null,
+    isUserFacingSpec(findSpec(row.channel_override_agent_type)) ? row.channel_override_agent_type : null,
+    hasStrongRuntimeSignals(bestMatch) && isUserFacingSpec(findSpec(bestMatch?.type ?? null)) ? bestMatch?.type ?? null : null,
   ]);
 }
 
@@ -730,7 +738,7 @@ export function assessProjectRegistration(row: DesktopRegistryRow): Registration
   let recommendedAction: RegistrationRecommendedAction | null = null;
 
   if (!effectiveAgentType) {
-    if (hasStrongRuntimeSignals(bestMatch)) {
+    if (hasStrongRuntimeSignals(bestMatch) && isUserFacingSpec(findSpec(bestMatch?.type ?? null))) {
       warnings.push(
         `This project is still in generic mode, but workspace signals suggest the specialized agent \`${bestMatch.type}\`.`,
       );
@@ -745,6 +753,7 @@ export function assessProjectRegistration(row: DesktopRegistryRow): Registration
   } else if (
     selectedSpec?.autoDetectable !== false &&
     hasStrongRuntimeSignals(bestMatch) &&
+    isUserFacingSpec(findSpec(bestMatch?.type ?? null)) &&
     bestMatch &&
     bestMatch.signalScore > selectedAgent.signalScore &&
     bestMatch.type !== effectiveAgentType

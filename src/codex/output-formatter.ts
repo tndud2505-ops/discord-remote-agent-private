@@ -159,6 +159,7 @@ export function createAskUserQuestionEmbed(
   requestId: string,
   questionIndex: number,
   totalQuestions: number,
+  customIdPrefix = "ask",
 ): { embed: EmbedBuilder; components: ActionRowBuilder<any>[] } {
   const title =
     totalQuestions > 1
@@ -185,7 +186,7 @@ export function createAskUserQuestionEmbed(
   if (questionData.multiSelect) {
     // Use StringSelectMenu for multi-select
     const selectMenu = new StringSelectMenuBuilder()
-      .setCustomId(`ask-select:${requestId}`)
+      .setCustomId(`${customIdPrefix}-select:${requestId}`)
       .setPlaceholder(L("Select options...", "옵션을 선택하세요..."))
       .setMinValues(1)
       .setMaxValues(questionData.options.length)
@@ -207,7 +208,7 @@ export function createAskUserQuestionEmbed(
     components.push(
       new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder()
-          .setCustomId(`ask-other:${requestId}`)
+          .setCustomId(`${customIdPrefix}-other:${requestId}`)
           .setLabel(L("Custom input", "직접 입력"))
           .setStyle(ButtonStyle.Secondary)
           .setEmoji("✏️"),
@@ -217,7 +218,7 @@ export function createAskUserQuestionEmbed(
     // Use buttons for single select
     const buttons: ButtonBuilder[] = questionData.options.map((opt, i) =>
       new ButtonBuilder()
-        .setCustomId(`ask-opt:${requestId}:${i}`)
+        .setCustomId(`${customIdPrefix}-opt:${requestId}:${i}`)
         .setLabel(opt.label.slice(0, 80))
         .setStyle(i === 0 ? ButtonStyle.Primary : ButtonStyle.Secondary),
     );
@@ -225,7 +226,7 @@ export function createAskUserQuestionEmbed(
     // Custom input button
     buttons.push(
       new ButtonBuilder()
-        .setCustomId(`ask-other:${requestId}`)
+        .setCustomId(`${customIdPrefix}-other:${requestId}`)
         .setLabel(L("Custom input", "직접 입력"))
         .setStyle(ButtonStyle.Secondary)
         .setEmoji("✏️"),

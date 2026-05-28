@@ -168,9 +168,9 @@ describe("/status", () => {
     expect(embed.data.fields[0].value).toContain("Best for right now: runtime status checks, safe wrapper commands, logs, and result folders through the project-native workflow.");
     expect(embed.data.fields[0].value).toContain("Discord target: Discord will target the selected `github-ai-review` runtime.");
     expect(embed.data.fields[0].value).toContain("Detected workspace fit: **Kiwom Auto Trader signals detected**");
-    expect(embed.data.fields[0].value).toContain("Next step: Switch this channel to `kiwoom` mode so Discord follows the workspace's detected runtime.");
+    expect(embed.data.fields[0].value).toContain("Next step: Switch this channel to `kiwoom` mode");
     expect(embed.data.fields[0].value).toContain("Workspace warning: Selected agent `github-ai-review` does not match the strongest workspace signals. Suggested agent: `kiwoom`.");
-    expect(embed.data.fields[0].value).toContain("Recommended fix: run `/agent set type:kiwoom` in this channel.");
+    expect(embed.data.fields[0].value).toContain("Mode suggestion: switch this workspace to `kiwoom` from the desktop UI only if it truly needs a specialized runtime.");
   });
 
   it("keeps verbose registry status fields within Discord's embed field limit", async () => {
@@ -251,6 +251,6 @@ describe("/status", () => {
     const payload = interaction.editReply.mock.calls[0]?.[0];
     const fieldValue = payload.embeds[0].data.fields[0].value;
     expect(fieldValue.length).toBeLessThanOrEqual(1024);
-    expect(fieldValue).toContain("Recommended fix: run `/agent set type:kiwoom` in this channel.");
+    expect(fieldValue).toContain("Mode suggestion: switch this workspace to `kiwoom` from the desktop UI only if it truly needs a specialized runtime.");
   });
 });

@@ -17,16 +17,21 @@ import * as registerCmd from "./commands/register.js";
 import * as unregisterCmd from "./commands/unregister.js";
 import * as statusCmd from "./commands/status.js";
 import * as stopCmd from "./commands/stop.js";
+import * as resetSessionCmd from "./commands/reset-session.js";
+import * as commandCmd from "./commands/command.js";
 import * as helpCmd from "./commands/help.js";
 import * as agentCmd from "./commands/agent.js";
 import * as clearChatCmd from "./commands/clear-chat.js";
 import * as purgeCmd from "./commands/purge.js";
+import { discordProjectTransport } from "../project-contracts/discord-transport.js";
 
 const commands = [
   registerCmd,
   unregisterCmd,
   statusCmd,
   stopCmd,
+  resetSessionCmd,
+  commandCmd,
   helpCmd,
   agentCmd,
   clearChatCmd,
@@ -156,6 +161,7 @@ export async function startBot(): Promise<Client> {
   });
 
   await loginWithRetry(client, config.DISCORD_BOT_TOKEN);
+  discordProjectTransport.start(client);
   return client;
 }
 

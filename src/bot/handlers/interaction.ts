@@ -6,6 +6,7 @@ import {
   StringSelectMenuInteraction,
 } from "discord.js";
 import { sessionManager } from "../../codex/session-manager.js";
+import { discordProjectTransport } from "../../project-contracts/discord-transport.js";
 import { isAllowedUser } from "../../security/guard.js";
 
 async function rejectUnauthorized(interaction: ButtonInteraction | StringSelectMenuInteraction): Promise<boolean> {
@@ -101,8 +102,44 @@ export async function handleButtonInteraction(interaction: ButtonInteraction): P
     return;
   }
 
+  if (action === "runtime-ask-opt") {
+    const lastColon = requestId.lastIndexOf(":");
+    const actualRequestId = requestId.slice(0, lastColon);
+    const selectedLabel = "label" in interaction.component
+      ? String(interaction.component.label)
+      : "Unknown";
+
+    const resolved = discordProjectTransport.resolveQuestion(actualRequestId, selectedLabel);
+    if (!resolved) {
+      await interaction.reply({ content: "This question has expired.", ephemeral: true });
+      return;
+    }
+
+    await interaction.update({
+      content: `Selected: **${selectedLabel}**`,
+      embeds: [],
+      components: [],
+    });
+    return;
+  }
+
   if (action === "ask-other") {
     sessionManager.enableCustomInput(requestId, interaction.channelId);
+    await interaction.update({
+      content: "Type your answer as the next message in this channel.",
+      embeds: [],
+      components: [],
+    });
+    return;
+  }
+
+  if (action === "runtime-ask-other") {
+    const enabled = discordProjectTransport.enableCustomInput(requestId, interaction.channelId);
+    if (!enabled) {
+      await interaction.reply({ content: "This question has expired.", ephemeral: true });
+      return;
+    }
+
     await interaction.update({
       content: "Type your answer as the next message in this channel.",
       embeds: [],
@@ -232,6 +269,29 @@ export async function handleButtonInteraction(interaction: ButtonInteraction): P
 
 export async function handleSelectMenuInteraction(interaction: StringSelectMenuInteraction): Promise<void> {
   if (await rejectUnauthorized(interaction)) {
+    return;
+  }
+
+  if (interaction.customId.startsWith("runtime-ask-select:")) {
+    const askRequestId = interaction.customId.slice("runtime-ask-select:".length);
+    const options = (interaction.component as { options?: Array<{ value: string; label: string }> }).options ?? [];
+    const selectedLabels = interaction.values.map((value) => {
+      const option = options.find((entry) => entry.value === value);
+      return option?.label ?? value;
+    });
+    const answer = selectedLabels.join(", ");
+
+    const resolved = discordProjectTransport.resolveQuestion(askRequestId, answer);
+    if (!resolved) {
+      await interaction.reply({ content: "This question has expired.", ephemeral: true });
+      return;
+    }
+
+    await interaction.update({
+      content: `Selected: **${answer}**`,
+      embeds: [],
+      components: [],
+    });
     return;
   }
 

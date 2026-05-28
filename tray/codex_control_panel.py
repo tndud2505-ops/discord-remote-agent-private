@@ -1074,7 +1074,7 @@ class ControlPanel:
 
         tk.Label(
             panel,
-            text="Use /agent clear to return to Generic mode, or /agent set type:<agent> when the workspace really has a project-native runtime.",
+            text="Use /agent clear to return to Generic mode. Discord stays Generic-first even when the workspace has project-native runtime hints.",
             justify="left",
             wraplength=430,
             font=("Helvetica", 8),

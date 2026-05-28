@@ -192,7 +192,7 @@ describe("/register", () => {
             fields: expect.arrayContaining([
               expect.objectContaining({
                 name: "Workspace signal",
-                value: expect.stringContaining("/agent set type:kiwoom"),
+                value: expect.stringContaining("Desktop suggestion: switch to `kiwoom`"),
               }),
               expect.objectContaining({
                 name: "Workspace signals",
@@ -204,7 +204,7 @@ describe("/register", () => {
               }),
               expect.objectContaining({
                 name: "Next step",
-                value: expect.stringContaining("Switch this channel to `kiwoom` mode"),
+                value: expect.stringContaining("Desktop mode suggestion: switch to `kiwoom`"),
               }),
               expect.objectContaining({
                 name: "First Discord message to try",
