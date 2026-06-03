@@ -8,6 +8,9 @@ import sys
 import threading
 import time
 import webbrowser
+import urllib.request
+import json
+import re
 
 # Force gtk backend for left-click support and better tray stability on Linux.
 os.environ.setdefault("PYSTRAY_BACKEND", "gtk")
@@ -25,9 +28,6 @@ SERVICE_NAME = "codex-discord"
 BOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ENV_PATH = os.path.join(BOT_DIR, ".env")
 LANG_PREF_FILE = os.path.join(BOT_DIR, ".tray-lang")
-import urllib.request
-import json
-import re
 
 update_available = False
 current_version = "unknown"
