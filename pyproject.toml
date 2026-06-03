@@ -1,0 +1,18 @@
+[project]
+name = "codex-discord-controller-tray-tools"
+version = "0.1.0"
+description = "Python support scripts for the Codex Discord controller tray utilities."
+requires-python = ">=3.10"
+dependencies = [
+    "Pillow",
+    "PyGObject",
+    "pystray",
+]
+
+[tool.deptry]
+exclude = [
+    "artifacts",
+    "dist",
+    "node_modules",
+]
+package_module_name_map = { Pillow = ["PIL"], PyGObject = ["gi"], pystray = ["pystray"] }
